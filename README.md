@@ -83,6 +83,14 @@ Windows, multi-user and uninstall: [`.docs/install`](.docs/install/README.md).
 | `orca`     | [Orca](https://github.com/stablyai/orca) headless server (**Linux only**) | Orca's AppImage | [`.docs/orca`](.docs/orca/README.md) |
 | `bento`    | Terminal interface for ACP harnesses (`bento tui`)                     | none                | [Bento](#bento)                  |
 
+## Pi subagent MCP
+
+`portobello pi_subagent_mcp` runs an MCP server over stdio that exposes two tools to other agents: `run` delegates a task to `pi` in a fresh session and returns its final answer, and `list_models` lists the models `pi` can use. Progress is written to MCP progress notifications and to a log under `PI_RUN_DIR` (default `~/.cache/pi-run`). `PI_MODEL` sets the default model (default `prospecta/deepseek-flash`).
+
+```bash
+portobello pi_subagent_mcp
+```
+
 ## Bento
 
 `bento tui` is a minimal readline/printline terminal for an ACP harness. Its default harness is `pi acp`; lines read from stdin are sent as prompts, agent text is printed, and tool permission requests are answered on stdin (`y` allows once, `a` always, anything else rejects).
