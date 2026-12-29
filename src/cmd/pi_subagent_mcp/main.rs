@@ -9,12 +9,14 @@
 //! returns pi's final assistant text followed by the session ID. A session's `meta.json`
 //! records its absolute `cwd`, `model`, `read_only` setting and a short label from its first
 //! prompt. `read_only` restricts pi to `read,grep,find,ls` and disables MCP on every run.
-//! Sessions are locked while a run is active. A new session whose first run saves no
+//! `thinking` adds `--thinking <level>`; without it, a resumed session keeps the level it last
+//! used. Sessions are locked while a run is active. A new session whose first run saves no
 //! conversation is removed; other sessions are never deleted automatically.
 //!
 //! `list_sessions` returns the 20 most recently used and resumable sessions, newest first,
 //! with the seconds since each was last used.
-//! `list_models` runs `pi --list-models` and prints the result with the default model.
+//! `list_models` asks `pi --mode rpc` for its models and prints them with the thinking levels
+//! each supports and the default model; `pi --list-models` only says whether a model thinks.
 //!
 //! `PI_MODEL` sets the default model (default `prospecta/deepseek-flash`). `PI_RUN_DIR`
 //! sets where logs and sessions are stored (default `~/.cache/pi-run`), with times in UTC.
@@ -81,9 +83,10 @@ const SHORT_MAX_CHARS: usize = 200;
 const SESSIONS_LIST_LIMIT: usize = 20;
 const META_FILE: &str = "meta.json";
 const LOCK_FILE: &str = "lock";
+const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 const RUN_DESCRIPTION: &str = "Delegate a task to the pi coding agent and return its final answer. pi cannot see this conversation: a new session needs a self-contained prompt with file paths, constraints and the expected output. Pass session_id to follow up in the same session with its context kept. Use one session per task. Parallel sessions share the filesystem, so give parallel writers separate git worktrees through cwd.";
-const LIST_MODELS_DESCRIPTION: &str = "List the models pi can use. Pass one to run's model parameter as provider/model, joining the first two columns with a slash.";
+const LIST_MODELS_DESCRIPTION: &str = "List the models pi can use, with the thinking levels each supports. Pass the first column to run's model parameter and one of the levels to its thinking parameter.";
 const LIST_SESSIONS_DESCRIPTION: &str = "List the 20 most recently used pi subagent sessions, newest first, with their ID, label, cwd, model, read_only setting and last_used_secs_ago. Pass a session's ID to run as session_id to continue it.";
 
 #[derive(Debug, clap::Parser)]
@@ -138,11 +141,13 @@ enum WorkerInput {
   Cancel,
 }
 
+#[derive(Default)]
 struct RunInput {
   prompt: String,
   cwd: Option<String>,
   read_only: Option<bool>,
   model: Option<String>,
+  thinking: Option<String>,
   session_id: Option<String>,
 }
 
@@ -628,6 +633,11 @@ fn tools_list(model: &str) -> Value {
               "type": "string",
               "pattern": "^[^-\\s]\\S*$",
             },
+            "thinking": {
+              "description": "Thinking level; see list_models for what each model supports, as pi uses the nearest supported level. Defaults to pi's setting, or in a continued session to the level it last used",
+              "type": "string",
+              "enum": THINKING_LEVELS,
+            },
           },
           "required": ["prompt"],
         },
@@ -733,6 +743,10 @@ fn validate_run(arguments: &Map<String, Value>) -> Result<RunInput, String> {
       None
     }
   };
+  let thinking = validate_thinking(arguments.get("thinking")).unwrap_or_else(|error| {
+    errors.push(error);
+    None
+  });
   if !errors.is_empty() {
     return Err(errors.join("\n"));
   }
@@ -742,8 +756,26 @@ fn validate_run(arguments: &Map<String, Value>) -> Result<RunInput, String> {
     cwd,
     read_only,
     model,
+    thinking,
     session_id,
   })
+}
+
+fn validate_thinking(value: Option<&Value>) -> Result<Option<String>, String> {
+  match value {
+    None => Ok(None),
+    Some(Value::String(level)) if THINKING_LEVELS.contains(&level.as_str()) => {
+      Ok(Some(level.clone()))
+    }
+    Some(Value::String(_)) => Err(format!(
+      "must be one of {} at thinking",
+      THINKING_LEVELS.join(", ")
+    )),
+    Some(value) => Err(format!(
+      "Invalid input: expected string, received {} at thinking",
+      json_type(value)
+    )),
+  }
 }
 
 fn valid_model(model: &str) -> bool {
@@ -859,8 +891,9 @@ fn execute_run(
     created,
   } = setup;
   let prompt = request.input.prompt;
+  let thinking = request.input.thinking;
   let cwd = PathBuf::from(&meta.cwd);
-  let mut child = match spawn_pi(&request.pi, &cwd, &meta, &id, &dir) {
+  let mut child = match spawn_pi(&request.pi, &cwd, &meta, thinking.as_deref(), &id, &dir) {
     Ok(child) => child,
     Err(failure) => {
       drop(lock);
@@ -1342,6 +1375,7 @@ fn pi_args(
   id: &str,
   session_dir: &Path,
   meta: &SessionMeta,
+  thinking: Option<&str>,
 ) -> Vec<String> {
   let mut args = vec![
     "--mode".to_owned(),
@@ -1353,6 +1387,9 @@ fn pi_args(
     "--model".to_owned(),
     meta.model.clone(),
   ];
+  if let Some(level) = thinking {
+    args.extend(["--thinking".to_owned(), level.to_owned()]);
+  }
   if meta.read_only {
     args.extend([
       "--tools".to_owned(),
@@ -1367,11 +1404,12 @@ fn spawn_pi(
   pi: &Path,
   cwd: &Path,
   meta: &SessionMeta,
+  thinking: Option<&str>,
   id: &str,
   session_dir: &Path,
 ) -> Result<Child, RunFailure> {
   let mut command = pi_command(pi);
-  command.args(pi_args(id, session_dir, meta));
+  command.args(pi_args(id, session_dir, meta, thinking));
   command
     .current_dir(cwd)
     .stdin(Stdio::piped())
@@ -1731,20 +1769,26 @@ fn list_models_worker(
 ) -> Value {
   let mut command = pi_command(pi);
   command
-    .arg("--list-models")
-    .stdin(Stdio::null())
+    .args(["--mode", "rpc", "--no-session", "--no-mcp"])
+    .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
   let mut child = match command.spawn() {
     Ok(child) => child,
     Err(error) => {
-      return tool_error(&format!("pi --list-models failed: {error}"));
+      return tool_error(&format!("list pi models failed: {error}"));
     }
   };
-  let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+  let (Some(stdin), Some(stdout), Some(stderr)) =
+    (child.stdin.take(), child.stdout.take(), child.stderr.take())
+  else {
     stop_child(&mut child);
-    return tool_error("pi --list-models failed: pi started without piped stdio");
+    return tool_error("list pi models failed: pi started without piped stdio");
   };
+  if let Err(error) = write_prompt(stdin, "{\"type\":\"get_available_models\"}\n") {
+    stop_child(&mut child);
+    return tool_error(&format!("list pi models failed: ask pi: {error}"));
+  }
   let stdout_handle = thread::spawn(move || read_all(stdout));
   let stderr_handle = thread::spawn(move || read_all(stderr));
   let started = Instant::now();
@@ -1755,46 +1799,115 @@ fn list_models_worker(
       Ok(None) => {}
       Err(error) => {
         stop_child(&mut child);
-        return tool_error(&format!("pi --list-models failed: wait for pi: {error}"));
+        return tool_error(&format!("list pi models failed: wait for pi: {error}"));
       }
     }
     if started.elapsed() >= LIST_MODELS_TIMEOUT {
       stop_child(&mut child);
       return tool_error(&format!(
-        "pi --list-models failed: no answer after {}s",
+        "list pi models failed: no answer after {}s",
         LIST_MODELS_TIMEOUT.as_secs()
       ));
     }
     match rx.recv_timeout(POLL) {
       Ok(WorkerInput::Cancel) | Err(RecvTimeoutError::Disconnected) => {
         stop_child(&mut child);
-        return tool_error("pi --list-models failed: The operation was aborted");
+        return tool_error("list pi models failed: The operation was aborted");
       }
       Ok(WorkerInput::Event(_) | WorkerInput::StdoutEof) | Err(RecvTimeoutError::Timeout) => {}
     }
   };
   let stdout_bytes = collect_output(stdout_handle);
   let stderr_bytes = collect_output(stderr_handle);
-  let stdout = String::from_utf8_lossy(&stdout_bytes);
   let stderr = String::from_utf8_lossy(&stderr_bytes);
-  let stderr_trim = stderr.trim();
-  if !status.success() {
-    let message = if stderr_trim.is_empty() {
-      "pi --list-models failed: Command failed: pi --list-models\n".to_owned()
-    } else {
-      format!("pi --list-models failed: {stderr_trim}")
-    };
-    return tool_error(&message);
-  }
-  let stdout_trim = stdout.trim();
-  let models = if !stdout_trim.is_empty() {
-    stdout_trim
-  } else if !stderr_trim.is_empty() {
-    stderr_trim
+  let stderr = stderr.trim();
+  let models = if status.success() {
+    available_models(&stdout_bytes)
   } else {
-    "(pi listed no models)"
+    None
+  };
+  let Some(models) = models else {
+    let why = if stderr.is_empty() {
+      "pi gave no answer"
+    } else {
+      stderr
+    };
+    return tool_error(&format!("list pi models failed: {why}"));
+  };
+  let models = if !models.is_empty() {
+    models_table(&models)
+  } else if !stderr.is_empty() {
+    stderr.to_owned()
+  } else {
+    "(pi listed no models)".to_owned()
   };
   tool_text(&format!("Default: {model}\n\n{models}"))
+}
+
+/// The models in pi's `get_available_models` response; pi may print other events around it.
+fn available_models(stdout: &[u8]) -> Option<Vec<Value>> {
+  for line in stdout.split(|byte| *byte == b'\n') {
+    let Ok(event) = rpc::parse(line) else {
+      continue;
+    };
+    if event.get("command").and_then(Value::as_str) == Some("get_available_models") {
+      return event.pointer("/data/models")?.as_array().cloned();
+    }
+  }
+  None
+}
+
+fn models_table(models: &[Value]) -> String {
+  let mut rows = vec![["model", "context", "max-out", "images", "thinking"].map(str::to_owned)];
+  for model in models {
+    let images = model
+      .get("input")
+      .and_then(Value::as_array)
+      .is_some_and(|input| input.iter().any(|kind| kind == "image"));
+    rows.push([
+      format!(
+        "{}/{}",
+        js_display(model.get("provider")),
+        js_display(model.get("id"))
+      ),
+      js_display(model.get("contextWindow")),
+      js_display(model.get("maxTokens")),
+      if images { "yes" } else { "no" }.to_owned(),
+      thinking_levels(model).join(","),
+    ]);
+  }
+  let width = rows
+    .iter()
+    .map(|[name, ..]| name.chars().count())
+    .max()
+    .unwrap_or_default();
+  let mut lines = Vec::new();
+  for [name, context, max_out, images, thinking] in &rows {
+    lines.push(format!(
+      "{name:<width$}  {context:<8}  {max_out:<8}  {images:<6}  {thinking}"
+    ));
+  }
+  lines.join("\n")
+}
+
+/// Mirrors pi's `getSupportedThinkingLevels`, as its RPC only answers for the selected model:
+/// a level mapped to null is unsupported, and `xhigh` and `max` must be mapped.
+fn thinking_levels(model: &Value) -> Vec<&'static str> {
+  if model.get("reasoning").and_then(Value::as_bool) != Some(true) {
+    return vec!["off"];
+  }
+  let map = model.get("thinkingLevelMap");
+  let mut levels = Vec::new();
+  for level in THINKING_LEVELS {
+    let supported = match map.and_then(|map| map.get(level)) {
+      Some(mapped) => !mapped.is_null(),
+      None => !matches!(level, "xhigh" | "max"),
+    };
+    if supported {
+      levels.push(level);
+    }
+  }
+  levels
 }
 
 fn read_all(mut reader: impl Read) -> io::Result<Vec<u8>> {
@@ -2127,7 +2240,7 @@ mod tests {
 
   #[test]
   fn validates_run_arguments() -> anyhow::Result<()> {
-    let args = json!({"prompt": "task", "read_only": true, "model": "a/b"});
+    let args = json!({"prompt": "task", "read_only": true, "model": "a/b", "thinking": "xhigh"});
     let Some(arguments) = args.as_object() else {
       anyhow::bail!("expected object");
     };
@@ -2135,6 +2248,7 @@ mod tests {
     assert_eq!(input.prompt, "task");
     assert_eq!(input.read_only, Some(true));
     assert_eq!(input.model.as_deref(), Some("a/b"));
+    assert_eq!(input.thinking.as_deref(), Some("xhigh"));
 
     let args = json!({"prompt": ""});
     let Some(arguments) = args.as_object() else {
@@ -2153,7 +2267,39 @@ mod tests {
       validate_run(arguments).err().unwrap_or_default(),
       "must be a model ID, not a flag at model"
     );
+
+    let args = json!({"prompt": "task", "thinking": "huge"});
+    let Some(arguments) = args.as_object() else {
+      anyhow::bail!("expected object");
+    };
+    assert_eq!(
+      validate_run(arguments).err().unwrap_or_default(),
+      "must be one of off, minimal, low, medium, high, xhigh, max at thinking"
+    );
     Ok(())
+  }
+
+  #[test]
+  fn lists_models_with_the_thinking_levels_each_supports() {
+    let response = json!({"type": "response", "command": "get_available_models", "data": {"models": [
+      {"provider": "p", "id": "plain", "reasoning": false, "contextWindow": 1000, "maxTokens": 10, "input": ["text"]},
+      {"provider": "p", "id": "thinks", "reasoning": true, "contextWindow": 1000, "maxTokens": 10, "input": ["text", "image"]},
+      {"provider": "p", "id": "mapped", "reasoning": true, "contextWindow": 1000, "maxTokens": 10, "input": ["text"],
+        "thinkingLevelMap": {"off": null, "minimal": null, "low": "low", "max": "max"}},
+    ]}});
+    let stdout = format!("noise\n{{\"type\":\"other\"}}\n{response}\n");
+    let models = available_models(stdout.as_bytes()).unwrap_or_default();
+    assert_eq!(
+      models_table(&models),
+      [
+        "model     context   max-out   images  thinking",
+        "p/plain   1000      10        no      off",
+        "p/thinks  1000      10        yes     off,minimal,low,medium,high",
+        "p/mapped  1000      10        no      low,medium,high,max",
+      ]
+      .join("\n")
+    );
+    assert!(available_models(b"noise\n").is_none());
   }
 
   #[test]
@@ -2247,7 +2393,7 @@ mod tests {
     std::fs::write(dir.path().join("pi"), script)?;
     let call = json!({
       "name": "run",
-      "arguments": {"prompt": prompt, "cwd": dir.path()},
+      "arguments": {"prompt": prompt, "cwd": dir.path(), "thinking": "low"},
       "_meta": {"progressToken": "t"},
     });
     with_server(
@@ -2319,7 +2465,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
     assert_eq!(std::fs::read_to_string(dir.path().join("prompt"))?, prompt);
     assert!(args.contains("--session-id "), "{args}");
     assert!(args.contains("--session-dir "), "{args}");
-    assert!(args.contains("--model p/m"), "{args}");
+    assert!(args.contains("--model p/m --thinking low"), "{args}");
     assert!(!args.contains("--no-session"), "{args}");
     Ok(())
   }
@@ -2382,7 +2528,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
     };
     let dir = Path::new("/tmp/sessions/s1");
     assert_eq!(
-      pi_args("s1", dir, &meta),
+      pi_args("s1", dir, &meta, None),
       vec![
         "--mode",
         "json",
@@ -2399,7 +2545,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
       ..meta
     };
     assert_eq!(
-      pi_args("s1", dir, &read_only),
+      pi_args("s1", dir, &read_only, Some("high")),
       vec![
         "--mode",
         "json",
@@ -2409,6 +2555,8 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
         "s1",
         "--model",
         "p/m",
+        "--thinking",
+        "high",
         "--tools",
         "read,grep,find,ls",
         "--no-mcp"
@@ -2428,10 +2576,8 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
     let missing = prepare_session(
       &RunInput {
         prompt: "x".to_owned(),
-        cwd: None,
-        read_only: None,
-        model: None,
         session_id: Some("missing".to_owned()),
+        ..RunInput::default()
       },
       &sessions,
       "default",
@@ -2444,10 +2590,8 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
     let empty = prepare_session(
       &RunInput {
         prompt: "x".to_owned(),
-        cwd: None,
-        read_only: None,
-        model: None,
         session_id: Some("empty".to_owned()),
+        ..RunInput::default()
       },
       &sessions,
       "default",
@@ -2460,10 +2604,9 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
     let wrong_model = prepare_session(
       &RunInput {
         prompt: "x".to_owned(),
-        cwd: None,
-        read_only: None,
         model: Some("other".to_owned()),
         session_id: Some("s1".to_owned()),
+        ..RunInput::default()
       },
       &sessions,
       "default",
@@ -2475,10 +2618,9 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
     let wrong_read_only = prepare_session(
       &RunInput {
         prompt: "x".to_owned(),
-        cwd: None,
         read_only: Some(true),
-        model: None,
         session_id: Some("s1".to_owned()),
+        ..RunInput::default()
       },
       &sessions,
       "default",
@@ -2491,9 +2633,8 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
       &RunInput {
         prompt: "x".to_owned(),
         cwd: Some("/".to_owned()),
-        read_only: None,
-        model: None,
         session_id: Some("s1".to_owned()),
+        ..RunInput::default()
       },
       &sessions,
       "default",
@@ -2510,6 +2651,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
         read_only: Some(false),
         model: Some("p/m".to_owned()),
         session_id: Some("s1".to_owned()),
+        ..RunInput::default()
       },
       &sessions,
       "default",
@@ -2533,10 +2675,8 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
     std::fs::write(&jsonl, format!("{header}\n"))?;
     let input = RunInput {
       prompt: "x".to_owned(),
-      cwd: None,
-      read_only: None,
-      model: None,
       session_id: Some("empty".to_owned()),
+      ..RunInput::default()
     };
     let error = prepare_session(&input, &sessions, "default").err();
     assert_eq!(
@@ -2555,10 +2695,8 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
     let meta = read_session_meta(&dir_a)?;
     let input_a = RunInput {
       prompt: "x".to_owned(),
-      cwd: None,
-      read_only: None,
-      model: None,
       session_id: Some("a".to_owned()),
+      ..RunInput::default()
     };
     let first = prepare_session(&input_a, &sessions, "default").map_err(anyhow::Error::msg)?;
     assert_eq!(first.id, "a");
@@ -2650,9 +2788,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
       &RunInput {
         prompt: "first".to_owned(),
         cwd: Some(cwd_text.clone()),
-        read_only: None,
-        model: None,
-        session_id: None,
+        ..RunInput::default()
       },
       &sessions,
       "default",
@@ -2671,10 +2807,8 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
     )?;
     let resume = RunInput {
       prompt: "second".to_owned(),
-      cwd: None,
-      read_only: None,
-      model: None,
       session_id: Some(id.clone()),
+      ..RunInput::default()
     };
     {
       let busy = prepare_session(&resume, &sessions, "default");
