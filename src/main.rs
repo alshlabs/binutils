@@ -72,6 +72,9 @@ fn main() -> anyhow::Result<()> {
       );
     }
     Some("bento") => return cmd::bento::main(&cmd::bento::BentoCommand::parse()),
+    Some("pi_subagent_mcp") => {
+      return cmd::pi_subagent_mcp::main(&cmd::pi_subagent_mcp::PiSubagentMcpCommand::parse());
+    }
     _ => {}
   }
 

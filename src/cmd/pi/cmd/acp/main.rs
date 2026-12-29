@@ -36,7 +36,6 @@ use serde_json::json;
 use super::extension;
 use super::permission;
 use super::permission::Mode;
-use super::rpc;
 use super::session;
 use super::session::Session;
 use super::session::Tool;
@@ -45,6 +44,7 @@ use super::translate;
 use crate::cmd::pi::pi;
 use crate::platform::exec::exec;
 use crate::platform::home;
+use crate::platform::rpc;
 
 /// Title prefix of the extension's permission `select`; the rest is the tool call id.
 const PERMISSION: &str = "pb-acp-permission:";

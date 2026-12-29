@@ -85,7 +85,9 @@ Windows, multi-user and uninstall: [`.docs/install`](.docs/install/README.md).
 
 ## Pi subagent MCP
 
-`portobello pi_subagent_mcp` runs an MCP server over stdio that exposes two tools to other agents: `run` delegates a task to `pi` in a fresh session and returns its final answer, and `list_models` lists the models `pi` can use. Progress is written to MCP progress notifications and to a log under `PI_RUN_DIR` (default `~/.cache/pi-run`). `PI_MODEL` sets the default model (default `prospecta/deepseek-flash`).
+`portobello pi_subagent_mcp` runs an MCP server over stdio that exposes two tools to other agents: `run` delegates a task to `pi` in a fresh session and returns its final answer, and `list_models` lists the models `pi` can use. Progress is written to MCP progress notifications and to a log under `PI_RUN_DIR` (default `~/.cache/pi-run`). `PI_MODEL` sets the default model (default `prospecta/deepseek-flash`). Log times are UTC.
+
+Both tools use portobello's own `pi`, installing it on first use, whether or not `pi` is on `PATH`. Cancelling a call or closing the server's stdin stops the `pi` it started.
 
 ```bash
 portobello pi_subagent_mcp

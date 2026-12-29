@@ -22,7 +22,7 @@ use serde_json::json;
 
 use super::main::Event;
 use super::permission::Mode;
-use super::rpc;
+use crate::platform::rpc;
 
 /// How long pi gets to shut down after its stdin closes before it is killed.
 const GRACE: Duration = Duration::from_secs(3);
