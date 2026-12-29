@@ -45,6 +45,10 @@ enum Commands {
   #[clap(name = "bento")]
   Bento(cmd::bento::BentoCommand),
 
+  /// Run the pi subagent MCP server
+  #[clap(name = "pi_subagent_mcp")]
+  PiSubagentMcp(cmd::pi_subagent_mcp::PiSubagentMcpCommand),
+
   /// Update the installed harnesses and portobello itself
   #[clap(name = "update", visible_aliases = ["upgrade", "up", "u"])]
   Update(cmd::update::UpdateCommand),
@@ -81,6 +85,7 @@ fn main() -> anyhow::Result<()> {
     Commands::Lightpanda(args) => cmd::lightpanda::main(&args),
     Commands::ChromeDevtoolsMcp(args) => cmd::chrome_devtools_mcp::main(&args),
     Commands::Bento(args) => cmd::bento::main(&args),
+    Commands::PiSubagentMcp(args) => cmd::pi_subagent_mcp::main(&args),
   }
 }
 

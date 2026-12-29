@@ -6,4 +6,5 @@ pub mod lightpanda;
 pub mod opencode;
 pub mod orca;
 pub mod pi;
+pub mod pi_subagent_mcp;
 pub mod update;
