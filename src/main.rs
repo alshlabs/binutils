@@ -46,7 +46,7 @@ enum Commands {
   Bento(cmd::bento::BentoCommand),
 
   /// Run the pi subagent MCP server
-  #[clap(name = "pi_subagent_mcp")]
+  #[clap(name = "pi-subagent-mcp")]
   PiSubagentMcp(cmd::pi_subagent_mcp::PiSubagentMcpCommand),
 
   /// Update the installed harnesses and portobello itself
