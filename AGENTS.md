@@ -10,7 +10,7 @@ Lead with the outcome. No preamble, no restating the task, no filler. Bullets on
 
 ## Before you write
 
-Read the task and the code it touches. List every place your change must reach: callers, tests, docs (`README.md`, module doc comments, clap help), and the other crates that use it. Check what your change could break: files it would delete or overwrite in `PORTOBELLO_HOME`, a wrapped tool's arguments that stop reaching it, other platforms. That is scope. Extra features are not.
+Read the task and the code it touches. List every place your change must reach: callers, tests, docs (the root and crate `README.md`, module doc comments, clap help), and the other crates that use it. Check what your change could break: files it would delete or overwrite in `PORTOBELLO_HOME`, a wrapped tool's arguments that stop reaching it, other platforms. That is scope. Extra features are not.
 
 ## The smallest complete change
 
@@ -77,9 +77,9 @@ Dependency versions and features, package metadata and lints are declared once i
 
 ## Docs
 
-Every crate has its own `README.md`. For a library crate keep it minimal: a succinct description of its purpose, its public API and usage examples. Update it with any change to the public API.
+Every crate has its own `README.md`. For a library crate keep it minimal: a succinct description of its purpose, its public API and usage examples. Update it with any change to the public API. For a command it is the user documentation: what it does, usage examples, options and file layout. Update it with any change to those.
 
-The root `README.md` documents every user-facing command. Update it with any change to commands, flags or file layout. A `plan.md` next to a command is a design note; keep it in sync when its decisions change, and do not create one unless asked.
+The root `README.md` covers installing and updating, and lists every user-facing command with a link to its `README.md`. Update it when a command is added, removed or renamed. A `plan.md` next to a command is a design note; keep it in sync when its decisions change, and do not create one unless asked.
 
 # Rust conventions
 

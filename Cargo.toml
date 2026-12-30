@@ -6,7 +6,6 @@ members = ["cmd/*", "platform/*"]
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/alshlabs/binutils"
-readme = "README.md"
 keywords = ["cli"]
 categories = ["command-line-utilities"]
 
