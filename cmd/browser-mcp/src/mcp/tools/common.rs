@@ -1,0 +1,172 @@
+use chromiumoxide::error::CdpError;
+use rmcp::model::ErrorData;
+use rmcp::schemars;
+
+pub type Descriptions = &'static [(&'static str, &'static str, &'static str)];
+pub type ItemDescriptions = &'static [(&'static str, &'static str, &'static str)];
+pub type NumericBounds = &'static [(&'static str, &'static str, Option<i64>, Option<i64>, bool)];
+pub type MinItems = &'static [(&'static str, &'static str, u64)];
+
+pub const DESCRIPTIONS: Descriptions = &[];
+
+pub const ITEM_DESCRIPTIONS: ItemDescriptions = &[
+  (
+    "evaluate_script",
+    "args",
+    "The uid of an element on the page from the page content snapshot",
+  ),
+  ("fill_form", "elements", "An element to fill out"),
+];
+
+pub const NUMERIC_BOUNDS: NumericBounds = &[
+  ("emulate", "cpuThrottlingRate", Some(1), Some(20), false),
+  (
+    "get_css_styles",
+    "pageSize",
+    None,
+    Some(9_007_199_254_740_991),
+    true,
+  ),
+  (
+    "get_css_styles",
+    "pageIdx",
+    Some(0),
+    Some(9_007_199_254_740_991),
+    false,
+  ),
+  (
+    "list_console_messages",
+    "pageSize",
+    None,
+    Some(9_007_199_254_740_991),
+    true,
+  ),
+  (
+    "list_console_messages",
+    "pageIdx",
+    Some(0),
+    Some(9_007_199_254_740_991),
+    false,
+  ),
+  (
+    "list_network_requests",
+    "pageSize",
+    None,
+    Some(9_007_199_254_740_991),
+    true,
+  ),
+  (
+    "list_network_requests",
+    "pageIdx",
+    Some(0),
+    Some(9_007_199_254_740_991),
+    false,
+  ),
+  (
+    "navigate_page",
+    "timeout",
+    Some(-9_007_199_254_740_991),
+    Some(9_007_199_254_740_991),
+    false,
+  ),
+  (
+    "new_page",
+    "timeout",
+    Some(-9_007_199_254_740_991),
+    Some(9_007_199_254_740_991),
+    false,
+  ),
+  (
+    "wait_for",
+    "timeout",
+    Some(-9_007_199_254_740_991),
+    Some(9_007_199_254_740_991),
+    false,
+  ),
+  ("take_screenshot", "quality", Some(0), Some(100), false),
+];
+
+pub const MIN_ITEMS: MinItems = &[("upload_file", "filePaths", 1), ("wait_for", "text", 1)];
+
+#[derive(Debug, Clone, Copy, serde::Deserialize, schemars::JsonSchema)]
+pub enum DialogAction {
+  #[serde(rename = "accept")]
+  Accept,
+  #[serde(rename = "dismiss")]
+  Dismiss,
+}
+
+#[derive(Debug, Clone, Copy, serde::Deserialize, schemars::JsonSchema)]
+pub enum NavigationType {
+  #[serde(rename = "url")]
+  Url,
+  #[serde(rename = "back")]
+  Back,
+  #[serde(rename = "forward")]
+  Forward,
+  #[serde(rename = "reload")]
+  Reload,
+}
+
+// Taken by value to be passed to `map_err`
+#[allow(clippy::needless_pass_by_value)]
+pub fn internal(error: CdpError) -> ErrorData {
+  ErrorData::internal_error(error.to_string(), None)
+}
+
+/// An ID that a JSON client sent as a float.
+pub fn whole_number(id: f64) -> Option<u64> {
+  format!("{id}").parse().ok()
+}
+
+/// The slice of a list that one page shows. An invalid page number falls back to the first page.
+pub struct PageWindow {
+  pub start: usize,
+  pub end: usize,
+  pub current_page: usize,
+  pub total_pages: usize,
+  pub invalid_page: bool,
+}
+
+impl PageWindow {
+  pub fn new(
+    len: usize,
+    page_size: i64,
+    page_idx: Option<i64>,
+  ) -> Self {
+    let page_size = usize::try_from(page_size.max(1)).unwrap_or(usize::MAX);
+    let total_pages = len.div_ceil(page_size).max(1);
+    let requested = usize::try_from(page_idx.unwrap_or(0))
+      .ok()
+      .filter(|page| *page < total_pages);
+    let current_page = requested.unwrap_or(0);
+    let start = current_page.saturating_mul(page_size).min(len);
+    Self {
+      start,
+      end: start.saturating_add(page_size).min(len),
+      current_page,
+      total_pages,
+      invalid_page: requested.is_none(),
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::PageWindow;
+
+  #[test]
+  fn windows_cover_the_list_and_invalid_pages_show_the_first() {
+    let window = |len, size, idx| {
+      let window = PageWindow::new(len, size, idx);
+      (window.start, window.end, window.invalid_page)
+    };
+    assert_eq!(window(25, 10, None), (0, 10, false));
+    assert_eq!(window(25, 10, Some(2)), (20, 25, false));
+    assert_eq!(window(25, 10, Some(3)), (0, 10, true));
+    assert_eq!(window(25, 10, Some(-1)), (0, 10, true));
+    assert_eq!(window(0, 10, None), (0, 0, false));
+    assert_eq!(window(3, 0, Some(1)), (1, 2, false));
+    assert_eq!(window(3, i64::MAX, None), (0, 3, false));
+  }
+}

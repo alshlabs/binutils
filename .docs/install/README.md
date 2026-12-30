@@ -1,6 +1,6 @@
 # Install
 
-Each binary has its own [releases](https://github.com/alshlabs/binutils/releases), tagged `<name>-v<version>`, and a `<name>-latest` release that always holds the newest one. The steps below install `dsh`; for `pi-subagent-mcp`, replace the name.
+Each binary has its own [releases](https://github.com/alshlabs/binutils/releases), tagged `<name>-v<version>`, and a `<name>-latest` release that always holds the newest one. The steps below install `dsh`; for another binary, replace the name.
 
 Download the executable for your platform and put it on your `PATH`. I normally do so under `$HOME/.local/portobello`, with the harnesses' files in a `home` folder next to it.
 

@@ -56,6 +56,23 @@ tempfile = "3.27.0"
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
 ctrlc = "3.5.4"
 nix = { version = "0.32.0", default-features = false, features = ["signal", "user"] }
+base64 = "0.23.1"
+chromiumoxide = "0.9.1"
+deunicode = "1.6.2"
+futures-util = "0.3.34"
+git2 = { version = "0.22.0", default-features = false }
+gzp = { version = "2.0.4", default-features = false, features = ["deflate_rust"] }
+handlebars = "6.4.4"
+liblzma = { version = "0.4.9", features = ["parallel", "static"] }
+rmcp = { version = "3.12.0", features = ["server", "schemars", "transport-io"] }
+sysinfo = "0.40.4"
+tokio = { version = "1.54.2", features = ["full"] }
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+uhttp = { version = "0.37.0", features = ["json", "router"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+walkdir = "2.5.1"
 
 platform-archive = { path = "platform/archive" }
 platform-binstore = { path = "platform/binstore" }
@@ -64,6 +81,7 @@ platform-home = { path = "platform/home" }
 platform-http = { path = "platform/http" }
 platform-nodejs = { path = "platform/nodejs" }
 platform-npm = { path = "platform/npm" }
+platform-prompt = { path = "platform/prompt" }
 platform-rpc = { path = "platform/rpc" }
 platform-self-update = { path = "platform/self-update" }
 platform-target = { path = "platform/target" }

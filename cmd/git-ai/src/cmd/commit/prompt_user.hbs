@@ -1,0 +1,29 @@
+Generate a one-line Conventional Commit message based on this diff. Output ONLY the commit message text, no markdown, no quotes.
+
+<summary>
+{{#each files}}
+{{#if (eq kind "text")}}
+{{status}} {{path}} +{{additions}} -{{deletions}}{{#if truncated}} (truncated){{/if}}
+{{else if (eq kind "binary")}}
+{{status}} {{path}} (binary)
+{{else}}
+{{status}} {{path}} (skipped: {{reason}})
+{{/if}}
+{{/each}}
+</summary>
+
+<diffs>
+{{#each files}}
+{{#if (eq kind "text")}}
+<file>
+{{{details}}}
+</file>
+{{/if}}
+{{#if (eq kind "binary")}}
+<file path="{{path}}" type="binary" />
+{{/if}}
+{{#if (eq kind "skipped")}}
+<file path="{{path}}" type="skipped" reason="{{reason}}" />
+{{/if}}
+{{/each}}
+</diffs>

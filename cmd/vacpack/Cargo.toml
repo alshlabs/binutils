@@ -1,0 +1,27 @@
+[package]
+name = "vacpack"
+description = "Compresses and extracts tar.gz, tar.xz and zip archives"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+platform-self-update.workspace = true
+flate2.workspace = true
+gzp.workspace = true
+liblzma.workspace = true
+tar.workspace = true
+walkdir.workspace = true
+zip = { workspace = true, features = ["bzip2", "deflate64", "lzma", "ppmd", "xz", "zstd"] }
+
+[dev-dependencies]
+tempfile.workspace = true

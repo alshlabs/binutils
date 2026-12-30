@@ -46,7 +46,7 @@ A change to Rust code or `Cargo.toml` is unfinished until it compiles, passes cl
 
 # Architecture
 
-A Cargo workspace: one binary crate per command in `cmd/`, and shared library crates in `platform/`. The binaries wrap third-party CLI tools (`dsh`), downloading and updating them in a self-contained folder, and can update themselves (`self-update`).
+A Cargo workspace: one binary crate per command in `cmd/`, and shared library crates in `platform/`. The binaries wrap third-party CLI tools (`dsh`), downloading and updating them in a self-contained folder, or are tools of their own (`rrm`, `git-ai`), and can update themselves (`self-update`).
 
 ## Workspace
 
@@ -70,6 +70,7 @@ Dependency versions and features, package metadata and lints are declared once i
 - `home`: `cmd_home(name)` is `<PORTOBELLO_HOME>/<name>`. `PORTOBELLO_HOME` defaults to `<exe_dir>/.portobello`. Every tool keeps its files under its own folder; the tool's own config stays where the tool puts it.
 - `binstore`: versioned single-binary installs (`versions/<v>/<bin>`, `channels/<name>`), checksum-verified, atomic, garbage-collected.
 - `nodejs`: a portable Node.js with tools installed globally into it.
+- `prompt`: yes/no confirmation on the terminal.
 - `rpc`: newline-delimited JSON-RPC messages for stdio servers.
 - `self-update`: replaces the running binary with `<bin>-<os>-<arch>.tar.gz` from the binary's newest `<bin>-v<version>` GitHub release.
 - `archive`, `http`, `exec`, `target`: extraction, downloads, process replacement, OS/arch/libc detection.
