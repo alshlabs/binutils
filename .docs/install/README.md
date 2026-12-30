@@ -28,10 +28,8 @@ export PATH="$HOME/.local/portobello:$PATH"
 # Optional: call the harnesses by name
 ln -s "$HOME/.local/portobello/portobello" "$HOME/.local/portobello/pi"
 ln -s "$HOME/.local/portobello/portobello" "$HOME/.local/portobello/dsh"
-ln -s "$HOME/.local/portobello/portobello" "$HOME/.local/portobello/orca"   # Linux only
 ln -s "$HOME/.local/portobello/portobello" "$HOME/.local/portobello/claude"
 ln -s "$HOME/.local/portobello/portobello" "$HOME/.local/portobello/opencode"
-ln -s "$HOME/.local/portobello/portobello" "$HOME/.local/portobello/lightpanda"
 
 # Run it
 pi
@@ -78,7 +76,7 @@ dsh web
 
 Everything is installed in `$HOME/.local/portobello` (other than each harness's user config).
 
-To uninstall, delete the folder and remove it and `PORTOBELLO_HOME` from your shell profile or environment. Orca's shared browser pairing is kept per user in `~/.config/portobello`; delete that too.
+To uninstall, delete the folder and remove it and `PORTOBELLO_HOME` from your shell profile or environment.
 
 ```bash
 # Linux and MacOS
@@ -100,8 +98,7 @@ sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/portobello" && \
 sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/pi" && \
 sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/dsh" && \
 sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/claude" && \
-sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/opencode" && \
-sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/lightpanda"
+sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/opencode"
 
 # Every user needs the same PORTOBELLO_HOME, e.g. in /etc/environment or /etc/profile.d/portobello.sh
 export PORTOBELLO_HOME="/usr/local/portobello/home"

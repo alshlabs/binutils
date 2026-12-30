@@ -46,7 +46,7 @@ A change to Rust code or `Cargo.toml` is unfinished until it compiles, passes cl
 
 # Architecture
 
-A Cargo workspace: one binary crate per command in `cmd/`, and shared library crates in `platform/`. The binaries wrap third-party CLI tools (`pi`, `dsh`, `claude`, `opencode`, `orca`, ...), downloading and updating them in a self-contained folder, and can update themselves (`self-update`).
+A Cargo workspace: one binary crate per command in `cmd/`, and shared library crates in `platform/`. The binaries wrap third-party CLI tools (`pi`, `dsh`, `claude`, `opencode`, ...), downloading and updating them in a self-contained folder, and can update themselves (`self-update`).
 
 ## Workspace
 
@@ -106,13 +106,10 @@ Non-test code contains no `unsafe` and nothing that can panic.
 - Visibility as narrow as the use requires.
 - Concrete types by default; no trait without two real implementations.
 
-## Async and concurrency
+## Concurrency
 
-Only `orca` and `bento tui` are async (tokio; `bento tui` drives the `agent-client-protocol` SDK). Everything else is blocking (`reqwest::blocking`); do not introduce async elsewhere.
+Everything is blocking (`reqwest::blocking`); do not introduce async.
 
-- No blocking calls inside `async fn`; use the async equivalent or `spawn_blocking`.
-- Never hold a `MutexGuard` or other non-`Send` value across `.await`.
-- Every spawned task's `JoinHandle` is awaited or its errors are otherwise observed.
 - Downloads go through `platform_http::get`, which has no overall timeout on purpose so large downloads on slow connections finish.
 
 ## Security
