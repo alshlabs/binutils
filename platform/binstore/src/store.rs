@@ -21,8 +21,8 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use platform_archive as archive;
+use platform_download as download;
 use platform_home as home;
-use platform_http as http;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -149,7 +149,7 @@ impl Store {
         "Downloading {} {} from {}",
         self.bin, release.version, release.url
       );
-      let response = http::get(&release.url)?;
+      let response = download::get(&release.url)?;
       self
         .add_version(response, release, force)
         .with_context(|| format!("install {}", release.url))?;

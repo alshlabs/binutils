@@ -2009,12 +2009,20 @@ dependencies = [
  "anyhow",
  "flate2",
  "platform-archive",
+ "platform-download",
  "platform-home",
- "platform-http",
  "semver",
  "sha2 0.11.3",
  "tar",
  "tempfile",
+]
+
+[[package]]
+name = "platform-download"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "reqwest",
 ]
 
 [[package]]
@@ -2034,20 +2042,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "platform-http"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "reqwest",
-]
-
-[[package]]
 name = "platform-nodejs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "platform-archive",
- "platform-http",
+ "platform-download",
  "tempfile",
 ]
 

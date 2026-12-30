@@ -86,9 +86,9 @@ walkdir = "2.5.1"
 
 platform-archive = { path = "platform/archive" }
 platform-binstore = { path = "platform/binstore" }
+platform-download = { path = "platform/download" }
 platform-exec = { path = "platform/exec" }
 platform-home = { path = "platform/home" }
-platform-http = { path = "platform/http" }
 platform-nodejs = { path = "platform/nodejs" }
 platform-npm = { path = "platform/npm" }
 platform-prompt = { path = "platform/prompt" }

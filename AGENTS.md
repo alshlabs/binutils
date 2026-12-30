@@ -50,7 +50,7 @@ A Cargo workspace: one binary crate per command in `cmd/`, and shared library cr
 
 ## Workspace
 
-Dependency versions and features, package metadata and lints are declared once in the root `Cargo.toml`; crates reference them with `workspace = true`. The exception is `version`: each crate sets its own semver version in its `Cargo.toml`. Bumping a `cmd` crate's version releases it: a push to `main` publishes `<name>-v<version>` for every binary that has no such release yet, and republishes the same files as `<name>-latest`. A new crate in `cmd/` or `platform/` joins the workspace automatically; a new `platform` crate is also added to `[workspace.dependencies]`.
+Dependency versions and features, package metadata and lints are declared once in the root `Cargo.toml`; crates reference them with `workspace = true`. The exceptions are `version`, as each crate sets its own semver version in its `Cargo.toml`, and `readme`, which points at the crate's own `README.md`. Bumping a `cmd` crate's version releases it: a push to `main` publishes `<name>-v<version>` for every binary that has no such release yet, and republishes the same files as `<name>-latest`. A new crate in `cmd/` or `platform/` joins the workspace automatically; a new `platform` crate is also added to `[workspace.dependencies]`.
 
 ## Commands
 
@@ -73,11 +73,13 @@ Dependency versions and features, package metadata and lints are declared once i
 - `prompt`: yes/no confirmation on the terminal.
 - `rpc`: newline-delimited JSON-RPC messages for stdio servers.
 - `self_update`: replaces the running binary with `<bin>-<os>-<arch>.tar.gz` from the binary's newest `<bin>-v<version>` GitHub release.
-- `archive`, `http`, `exec`, `target`: extraction, downloads, process replacement, OS/arch/libc detection.
+- `archive`, `download`, `exec`, `target`: extraction, downloads, process replacement, OS/arch/libc detection.
 
 ## Docs
 
-`README.md` documents every user-facing command. Update it with any change to commands, flags or file layout. A `plan.md` next to a command is a design note; keep it in sync when its decisions change, and do not create one unless asked.
+Every crate has its own `README.md`. For a library crate keep it minimal: a succinct description of its purpose, its public API and usage examples. Update it with any change to the public API.
+
+The root `README.md` documents every user-facing command. Update it with any change to commands, flags or file layout. A `plan.md` next to a command is a design note; keep it in sync when its decisions change, and do not create one unless asked.
 
 # Rust conventions
 
@@ -111,7 +113,7 @@ Non-test code contains no `unsafe` and nothing that can panic.
 
 Everything is blocking (`reqwest::blocking`); do not introduce async.
 
-- Downloads go through `platform_http::get`, which has no overall timeout on purpose so large downloads on slow connections finish.
+- Downloads go through `platform_download::get`, which has no overall timeout on purpose so large downloads on slow connections finish.
 
 ## Security
 

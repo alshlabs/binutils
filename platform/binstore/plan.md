@@ -76,7 +76,7 @@ impl Store {
 ## Install steps
 
 1. If `versions/<v>/<bin>` exists and `force` is off, skip to step 5.
-2. Stream `url` into a temp file inside `<cmd>/`, using `platform_http::get`
+2. Stream `url` into a temp file inside `<cmd>/`, using `platform_download::get`
    and `io::copy` through a SHA-256 writer (`sha2`).
    - Never buffer the download in memory; files are 130–300 MB.
    - Check the size (when known) and the SHA-256. On a mismatch, delete the

@@ -5,7 +5,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-readme.workspace = true
+readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
 
@@ -15,8 +15,8 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 platform-archive.workspace = true
+platform-download.workspace = true
 platform-home.workspace = true
-platform-http.workspace = true
 semver.workspace = true
 sha2.workspace = true
 tempfile.workspace = true

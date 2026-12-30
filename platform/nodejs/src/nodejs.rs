@@ -20,7 +20,7 @@ use std::process::Stdio;
 
 use anyhow::Context;
 use platform_archive as archive;
-use platform_http as http;
+use platform_download as download;
 
 /// Downloads the latest Node.js LTS into `node_dir`, then runs `setup` on it
 /// (e.g. to `npm install -g` a package into it), replacing any install already there.
@@ -50,7 +50,7 @@ pub fn install(
     "Downloading Node.js {version} ({}-{})",
     target.platform, target.arch
   );
-  let response = http::get(&url)?;
+  let response = download::get(&url)?;
 
   match target.archive {
     Archive::TarGz => archive::extract_tar_gz(response, &staging.0),
@@ -228,7 +228,7 @@ pub fn path_with_bin(node_dir: &Path) -> anyhow::Result<OsString> {
 
 /// Returns the newest version in index.tab whose LTS column (the 10th) isn't "-".
 fn latest_lts() -> anyhow::Result<String> {
-  let response = http::get("https://nodejs.org/dist/index.tab")?;
+  let response = download::get("https://nodejs.org/dist/index.tab")?;
 
   // The first line is the header
   for line in BufReader::new(response).lines().skip(1) {
