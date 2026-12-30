@@ -3,7 +3,6 @@ resolver = "3"
 members = ["cmd/*", "platform/*"]
 
 [workspace.package]
-version = "0.0.0-local"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/alshlabs/portobello"
