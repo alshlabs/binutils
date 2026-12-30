@@ -1,0 +1,18 @@
+[package]
+name = "claude"
+description = "Claude Code, started with extra environment variables"
+version = "0.0.0-local"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dunce.workspace = true
+platform-exec.workspace = true
