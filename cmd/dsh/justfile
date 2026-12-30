@@ -1,6 +1,5 @@
-harness_version := "0.4.0-rc.2"
-node_version := "v26.15.1"
-pnpm_version := "12.31.0"
+harness_version := trim(read("harness_version"))
+node_version := trim(read("node_version"))
 
 # Packages whose install scripts may run: native modules the harness needs, and pnpm,
 # which swaps in its native binary
@@ -35,7 +34,7 @@ build target:
   nodejs="$out/dsh/lib/nodejs"
   # Written last and kept outside the archived folder, so an interrupted or outdated install is redone
   stamp="$out/.dsh-nodejs"
-  contents="$platform {{node_version}} {{harness_version}} {{pnpm_version}} {{allow_scripts}}"
+  contents="$platform {{node_version}} {{harness_version}} {{allow_scripts}}"
   if [ ! -d "$nodejs" ] || [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$contents" ]; then
     rm -rf "$stamp" "$out/dsh/lib"
     mkdir -p "$out/dsh/lib"
@@ -71,7 +70,7 @@ build target:
     export PATH="$bin:$PATH"
     node "$modules/npm/bin/npm-cli.js" install -g --prefix "$nodejs" \
       "--allow-scripts={{allow_scripts}}" \
-      "@deepseek-ai/dsh@{{harness_version}}" "pnpm@{{pnpm_version}}"
+      "@deepseek-ai/dsh@{{harness_version}}" "pnpm@latest"
 
     printf '%s' "$contents" > "$stamp"
   fi
@@ -85,3 +84,21 @@ build target:
 # Show whether this command changed since its GitHub release
 update-check:
   @"{{just_executable()}}" --justfile ../../justfile update-check dsh
+
+# Set harness_version to the latest harness on npm, and node_version to the newest Node.js LTS
+update:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  tags="$(curl -fsSL https://registry.npmjs.org/-/package/@deepseek-ai%2fdsh/dist-tags)"
+  harness="$(sed -nE 's/.*"latest":"([^"]*)".*/\1/p' <<< "$tags")"
+  releases="$(curl -fsSL https://nodejs.org/dist/index.tab)"
+  node="$(awk -F'\t' 'NR > 1 && $10 != "-" { print $1 }' <<< "$releases" | sort -V | tail -n 1)"
+
+  if ! [[ "$harness" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && "$node" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "dsh: unexpected versions: harness '$harness', Node.js '$node'" >&2
+    exit 1
+  fi
+  echo "harness {{harness_version}} -> $harness"
+  echo "Node.js {{node_version}} -> $node"
+  echo "$harness" > harness_version
+  echo "$node" > node_version
