@@ -109,6 +109,6 @@ Versions come from the release tags. The source says `0.0.0-local`, and the work
 
 `just update-check [name...]` lists what the next push to `main` releases, and why. Changes to the `platform` crates and the dependencies a binary uses count; Markdown files don't. Run it without a name in `cmd/<name>` to check only that one.
 
-The harness and Node.js versions that `dsh` ships are set in `cmd/dsh/harness_version` and `cmd/dsh/node_version`; pnpm is the latest at build time. Run `just update` in `cmd/dsh` to set them to the harness's `latest` version on npm and the newest Node.js LTS. Changing either file releases a new `dsh`.
+The harness and Node.js versions that `dsh` ships are set in `cmd/dsh/harness_version` and `cmd/dsh/node_version`; pnpm is the latest at build time. Run `just update` in `cmd/dsh` to set them to the harness's `latest` version on npm and the newest Node.js LTS. `.github/workflows/update_dsh.yaml` does this every hour, pushes any change to `main` and starts the release. Changing either file releases a new `dsh`.
 
 Each command is a binary crate in `cmd/<name>`. Logic shared between commands (finding the bundled Node.js and its packages, self-updating, process exec) lives in library crates in `platform/<name>`. See `AGENTS.md` for the conventions.
