@@ -57,6 +57,7 @@ Dependency versions and features, package metadata and lints are declared once i
 `cmd/<name>/`, one binary crate per command. The package and binary share the name; the folder is the same name in snake_case (`cmd/browser_mcp` builds `browser-mcp`). Crate and module folders are always snake_case.
 
 - `src/main.rs` holds the `mod` declarations, the clap args struct (`<Name>Command`) and `fn main() -> anyhow::Result<()>`. Its module doc comment describes the tool's behavior and where its files live.
+- `justfile` assembles the command's release files in `target/out/<name>` from the binary the root `justfile` compiled. It sets `bin` and imports `cmd/common.just`; only a command that ships more than its binary (`dsh`) has its own `build` recipe. Recipes must run in bash 3.2 (macOS) and Git Bash.
 - A subcommand the binary handles itself lives in `src/cmd/<sub>/main.rs` with `pub fn main(args: &<Name>Command)`. Its `mod.rs` holds only `mod` declarations and `pub use` lines, one item each (`pub use self::main::main;`).
 - Every binary exposes `self-update` through `platform_self_update` (`dsh portable self-update` for dsh).
 - Wrappers forward all arguments to the wrapped tool (`trailing_var_arg`, `allow_hyphen_values`, help and version flags disabled) and intercept only what must be (`self-update`, and `update`/`upgrade` so the tool never installs itself outside `PORTOBELLO_HOME`). Parse an intercepted subcommand with clap so its help is generated; no hand-written usage text.
@@ -155,4 +156,5 @@ Do not leave comments unless absolutely necessary. The default is no comment; co
 | `cargo test --quiet` | Unit tests. |
 | `cargo xfmt` | Format (CI runs `cargo xfmt --check`). |
 | `cargo build --quiet` | Build every binary into `target/debug/`. |
+| `just build <target> [name...]` | Release build of the named commands (default: all) into `target/out/<name>`. `dsh` downloads Node.js and must be built on the target's own OS and CPU. |
 | `PORTOBELLO_HOME=/tmp/pb-test cargo run -p <cmd> -- ...` | Run a command against a throwaway home. |

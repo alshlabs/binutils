@@ -1,0 +1,3 @@
+bin := "git-ai"
+
+import '../common.just'

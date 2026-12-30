@@ -1,0 +1,3 @@
+bin := "flatdir"
+
+import '../common.just'

@@ -103,7 +103,13 @@ cargo build
 cargo test
 cargo xfmt --check                                      # formatting (cargo install cargo-xfmt)
 cargo clippy --all-targets --workspace -- -D warnings   # lints, as run in CI
+
+# release files in target/out/<name> (needs https://just.systems), for all commands or only the named ones
+just build x86_64-unknown-linux-musl
+just build x86_64-unknown-linux-musl git-ai rrm
 ```
+
+The Node.js, harness and pnpm versions that `just build` puts in `target/out/dsh` are pinned at the top of `cmd/dsh/justfile`.
 
 To release a binary, bump `version` in its `cmd/<name>/Cargo.toml` (the folder is in snake_case, e.g. `cmd/git_ai`) and merge to `main`. `.github/workflows/release.yaml` builds every binary whose `<name>-v<version>` release doesn't exist yet, publishes it, and moves `<name>-latest` to it.
 

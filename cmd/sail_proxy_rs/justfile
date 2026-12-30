@@ -1,0 +1,3 @@
+bin := "sail-proxy-rs"
+
+import '../common.just'
