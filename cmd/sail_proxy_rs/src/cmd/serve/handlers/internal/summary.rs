@@ -230,7 +230,7 @@ impl Summary {
     let out_tok = self.usage.as_ref()?.output_tokens;
     // Token counts are far below 2^52
     #[allow(clippy::cast_precision_loss)]
-    (window > 0.0).then(|| out_tok as f64 / window)
+    (window > 0.0).then_some(out_tok as f64 / window)
   }
 }
 

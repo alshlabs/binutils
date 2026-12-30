@@ -116,7 +116,7 @@ fn find(
     let entry = match entry {
       Ok(entry) => entry,
       Err(err) => {
-        eprintln!("  Skipped: {err}");
+        eprintln!("  Skipped: {:#}", anyhow::Error::from(err));
         continue;
       }
     };
