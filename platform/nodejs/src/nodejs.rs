@@ -1,4 +1,4 @@
-//! A private Node.js install, kept in a folder of its own (e.g. `<PORTOBELLO_HOME>/pi/nodejs`)
+//! A private Node.js install, kept in a folder of its own (e.g. `<PORTOBELLO_HOME>/dsh/nodejs`)
 //! so it never conflicts with a global Node.js or a version manager.
 //!
 //! ```text

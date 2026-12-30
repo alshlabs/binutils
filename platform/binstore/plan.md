@@ -1,7 +1,7 @@
 # Plan: `platform_binstore`
 
 This is shared storage for tools that ship as one self-contained binary.
-`claude` and `opencode` use it. It handles:
+No command uses it at the moment. It handles:
 
 - version directories
 - channel pointer files
@@ -21,7 +21,7 @@ channel points to and where to download it.
   default                           # sticky channel; only used by multi-channel tools
 ```
 
-- `<bin>` is a fixed name chosen by the command (`claude`, `opencode`). Whatever
+- `<bin>` is a fixed name chosen by the command. Whatever
   the upstream file or archive entry is called, it is renamed to this.
 - Versions are shared between channels, so a version that two channels point
   to is downloaded once.
@@ -34,9 +34,9 @@ channel points to and where to download it.
 
 ```rust
 pub enum Format {
-  Raw,   // the download is the binary (claude)
-  TarGz, // the binary is an entry in a .tar.gz (opencode, Linux)
-  Zip,   // the binary is an entry in a .zip (opencode, macOS and Windows)
+  Raw,   // the download is the binary
+  TarGz, // the binary is an entry in a .tar.gz
+  Zip,   // the binary is an entry in a .zip
 }
 
 pub struct Release {

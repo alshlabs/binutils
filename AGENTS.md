@@ -46,7 +46,7 @@ A change to Rust code or `Cargo.toml` is unfinished until it compiles, passes cl
 
 # Architecture
 
-A Cargo workspace: one binary crate per command in `cmd/`, and shared library crates in `platform/`. The binaries wrap third-party CLI tools (`pi`, `dsh`, `claude`, `opencode`, ...), downloading and updating them in a self-contained folder, and can update themselves (`self-update`).
+A Cargo workspace: one binary crate per command in `cmd/`, and shared library crates in `platform/`. The binaries wrap third-party CLI tools (`dsh`), downloading and updating them in a self-contained folder, and can update themselves (`self-update`).
 
 ## Workspace
 
@@ -57,11 +57,11 @@ Dependency versions and features, package metadata and lints are declared once i
 `cmd/<name>/`, one binary crate per command. The folder, package and binary share the name.
 
 - `src/main.rs` holds the `mod` declarations, the clap args struct (`<Name>Command`) and `fn main() -> anyhow::Result<()>`. Its module doc comment describes the tool's behavior and where its files live.
-- A subcommand the binary handles itself lives in `src/cmd/<sub>/main.rs` with `pub fn main(args: &<Name>Command)` (e.g. `cmd/claude/src/cmd/update/main.rs`). Its `mod.rs` holds only `mod` declarations and `pub use` lines, one item each (`pub use self::main::main;`).
+- A subcommand the binary handles itself lives in `src/cmd/<sub>/main.rs` with `pub fn main(args: &<Name>Command)`. Its `mod.rs` holds only `mod` declarations and `pub use` lines, one item each (`pub use self::main::main;`).
 - Every binary exposes `self-update` through `platform_self_update` (`dsh portable self-update` for dsh).
 - Wrappers forward all arguments to the wrapped tool (`trailing_var_arg`, `allow_hyphen_values`, help and version flags disabled) and intercept only what must be (`self-update`, and `update`/`upgrade` so the tool never installs itself outside `PORTOBELLO_HOME`). Parse an intercepted subcommand with clap so its help is generated; no hand-written usage text.
 - Wrappers replace themselves with the tool through `platform_exec` and disable the tool's own auto-updater.
-- A command never depends on another command's crate. Code two commands need moves to `platform`. `pi-subagent-mcp` runs the `pi` binary next to it.
+- A command never depends on another command's crate. Code two commands need moves to `platform`. `pi-subagent-mcp` runs the `pi` wrapper next to it, which is no longer built here.
 
 ## Platform
 
@@ -114,7 +114,7 @@ Everything is blocking (`reqwest::blocking`); do not introduce async.
 
 ## Security
 
-- Verify every download against a checksum from the release source before installing or running it. Known gap: `platform_nodejs` (pi, dsh) does not verify the Node.js archive yet; do not copy that.
+- Verify every download against a checksum from the release source before installing or running it. Known gap: `platform_nodejs` (dsh) does not verify the Node.js archive yet; do not copy that.
 - Never trust paths from archives or release metadata: validate versions and names before joining them onto a path.
 - No secrets or credentials in source, config files or output.
 - New dependencies: none with known advisories, none without recent maintenance, none that duplicate an existing dependency.

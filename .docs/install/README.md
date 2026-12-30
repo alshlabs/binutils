@@ -26,17 +26,13 @@ export PORTOBELLO_HOME="$HOME/.local/portobello/home"
 export PATH="$HOME/.local/portobello:$PATH"
 
 # Optional: call the harnesses by name
-ln -s "$HOME/.local/portobello/portobello" "$HOME/.local/portobello/pi"
 ln -s "$HOME/.local/portobello/portobello" "$HOME/.local/portobello/dsh"
-ln -s "$HOME/.local/portobello/portobello" "$HOME/.local/portobello/claude"
-ln -s "$HOME/.local/portobello/portobello" "$HOME/.local/portobello/opencode"
 
 # Run it
-pi
 dsh web
 ```
 
-The Linux binaries are static (musl), but the Node.js and the native harnesses they download are glibc builds, so pi, dsh, Claude Code and opencode won't run on musl distributions such as Alpine.
+The Linux binaries are static (musl), but the Node.js they download is a glibc build, so dsh won't run on musl distributions such as Alpine.
 
 ## Windows
 
@@ -55,10 +51,7 @@ tar -xvzf "$env:TEMP\portobello.tar.gz" -C $dir
 Remove-Item "$env:TEMP\portobello.tar.gz"
 
 # Optional: call the harnesses by name
-Set-Content "$dir\pi.cmd" "@portobello pi %*"
 Set-Content "$dir\dsh.cmd" "@portobello dsh %*"
-Set-Content "$dir\claude.cmd" "@portobello claude %*"
-Set-Content "$dir\opencode.cmd" "@portobello opencode %*"
 
 # Set PORTOBELLO_HOME and add the folder to your PATH (for this terminal, and for new terminals)
 $env:PORTOBELLO_HOME = "$dir\home"
@@ -68,7 +61,6 @@ $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (";$userPath;" -notlike "*;$dir;*") { [Environment]::SetEnvironmentVariable("Path", "$userPath;$dir", "User") }
 
 # Run it
-pi
 dsh web
 ```
 
@@ -95,22 +87,15 @@ You may have several users on your system and want them all to share the same ha
 sudo mkdir -p "/usr/local/portobello" "/usr/local/bin" && \
 curl -L --url https://github.com/alshlabs/portobello/releases/latest/download/portobello-linux-amd64.tar.gz | sudo tar -xvzf - -C "/usr/local/portobello" && \
 sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/portobello" && \
-sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/pi" && \
-sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/dsh" && \
-sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/claude" && \
-sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/opencode"
+sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/dsh"
 
 # Every user needs the same PORTOBELLO_HOME, e.g. in /etc/environment or /etc/profile.d/portobello.sh
 export PORTOBELLO_HOME="/usr/local/portobello/home"
 
 # Install the harnesses (the first start must run as root, as users can't write there)
-sudo --preserve-env=PORTOBELLO_HOME pi --version
 sudo --preserve-env=PORTOBELLO_HOME dsh --version
-sudo --preserve-env=PORTOBELLO_HOME claude --version
-sudo --preserve-env=PORTOBELLO_HOME opencode --version
 
 # Run it (any user)
-pi
 dsh web
 
 # Upgrade (as root)
