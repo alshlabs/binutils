@@ -1,7 +1,7 @@
 [package]
 name = "vacpack"
 description = "Compresses and extracts tar.gz, tar.xz and zip archives"
-version = "0.0.1"
+version = "0.0.25"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

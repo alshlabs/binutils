@@ -1,7 +1,7 @@
 [package]
 name = "browser-mcp"
 description = "MCP server that drives Chrome and Chromium browsers"
-version = "0.0.1"
+version = "0.0.36"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

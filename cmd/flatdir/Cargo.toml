@@ -1,7 +1,7 @@
 [package]
 name = "flatdir"
 description = "Moves every file in a folder tree to its top level"
-version = "0.0.1"
+version = "0.0.5"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
