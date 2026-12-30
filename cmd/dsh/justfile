@@ -34,7 +34,7 @@ build target:
   nodejs="$out/dsh/lib/nodejs"
   # Written last and kept outside the archived folder, so an interrupted or outdated install is redone
   stamp="$out/.dsh-nodejs"
-  contents="$platform {{node_version}} {{harness_version}} {{allow_scripts}}"
+  contents="$platform {{node_version}} {{harness_version}} {{allow_scripts}} trimmed"
   if [ ! -d "$nodejs" ] || [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$contents" ]; then
     rm -rf "$stamp" "$out/dsh/lib"
     mkdir -p "$out/dsh/lib"
@@ -72,6 +72,16 @@ build target:
     node "$modules/npm/bin/npm-cli.js" install -g --prefix "$nodejs" \
       "--allow-scripts={{allow_scripts}}" \
       "@deepseek-ai/dsh@{{harness_version}}" "pnpm@latest"
+
+    # Files that aren't used at run time, and the LibreOffice engine (about 250 MB), without which
+    # the harness reports its Office tools as unavailable
+    dsh_modules="$modules/@deepseek-ai/dsh/node_modules"
+    pty="$(node -p 'process.platform + "-" + process.arch')"
+    rm -rf "$nodejs/include" "$dsh_modules/@deepseek-ai/libreoffice-kit-"*
+    find "$dsh_modules/node-pty/prebuilds" -mindepth 1 -maxdepth 1 ! -name "$pty" -exec rm -rf {} +
+    find "$modules" -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \) -delete
+    # Not on macOS, where it would invalidate the code signature
+    case "$platform" in linux-*) strip "$bin/node" ;; esac
 
     printf '%s' "$contents" > "$stamp"
   fi

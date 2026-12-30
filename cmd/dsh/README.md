@@ -17,6 +17,10 @@ dsh portable npm ...             # run dsh's bundled npm
 dsh portable pnpm ...            # run dsh's bundled pnpm
 ```
 
+## Not included
+
+The LibreOffice engine is left out to save about 250 MB, so the harness can't render, convert or recalculate Word, Excel and PowerPoint files. Source maps, TypeScript declarations and Node.js's C++ headers are left out too.
+
 ## Files
 
 The release archive can be extracted into any folder, and moved later. Keep `bin` and `lib` together; to put `dsh` on your `PATH`, link to `bin/dsh` or add `bin`.
