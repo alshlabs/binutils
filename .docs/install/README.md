@@ -1,6 +1,6 @@
 # Install
 
-Each binary has its own [releases](https://github.com/alshlabs/portobello/releases), tagged `<name>-v<version>`, and a `<name>-latest` release that always holds the newest one. The steps below install `dsh`; for `pi-subagent-mcp`, replace the name.
+Each binary has its own [releases](https://github.com/alshlabs/binutils/releases), tagged `<name>-v<version>`, and a `<name>-latest` release that always holds the newest one. The steps below install `dsh`; for `pi-subagent-mcp`, replace the name.
 
 Download the executable for your platform and put it on your `PATH`. I normally do so under `$HOME/.local/portobello`, with the harnesses' files in a `home` folder next to it.
 
@@ -11,15 +11,15 @@ Releases are built for Linux (AMD64, ARM64), MacOS (Apple Silicon) and Windows (
 
 # Linux AMD64
 mkdir -p "$HOME/.local/portobello" && \
-curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-latest/dsh-linux-amd64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
+curl -L --url https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-linux-amd64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
 
 # Linux ARM64
 mkdir -p "$HOME/.local/portobello" && \
-curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-latest/dsh-linux-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
+curl -L --url https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-linux-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
 
 # MacOS ARM64 (Apple Silicon)
 mkdir -p "$HOME/.local/portobello" && \
-curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-latest/dsh-macos-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
+curl -L --url https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-macos-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
 
 # Add these lines to your ~/.bashrc or ~/.zshrc
 export PORTOBELLO_HOME="$HOME/.local/portobello/home"
@@ -39,10 +39,10 @@ $dir = "$HOME\.local\portobello"
 New-Item -ItemType Directory -Force $dir | Out-Null
 
 # Windows AMD64
-curl.exe -L -o "$env:TEMP\dsh.tar.gz" https://github.com/alshlabs/portobello/releases/download/dsh-latest/dsh-windows-amd64.tar.gz
+curl.exe -L -o "$env:TEMP\dsh.tar.gz" https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-windows-amd64.tar.gz
 
 # Windows ARM64
-curl.exe -L -o "$env:TEMP\dsh.tar.gz" https://github.com/alshlabs/portobello/releases/download/dsh-latest/dsh-windows-arm64.tar.gz
+curl.exe -L -o "$env:TEMP\dsh.tar.gz" https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-windows-arm64.tar.gz
 
 tar -xvzf "$env:TEMP\dsh.tar.gz" -C $dir
 Remove-Item "$env:TEMP\dsh.tar.gz"
@@ -79,7 +79,7 @@ You may have several users on your system and want them all to share the same ha
 ```bash
 # Linux AMD64 (use dsh-linux-arm64 or dsh-macos-arm64 for other platforms)
 sudo mkdir -p "/usr/local/portobello" "/usr/local/bin" && \
-curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-latest/dsh-linux-amd64.tar.gz | sudo tar -xvzf - -C "/usr/local/portobello" && \
+curl -L --url https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-linux-amd64.tar.gz | sudo tar -xvzf - -C "/usr/local/portobello" && \
 sudo ln -sf "/usr/local/portobello/dsh" "/usr/local/bin/dsh"
 
 # Every user needs the same PORTOBELLO_HOME, e.g. in /etc/environment or /etc/profile.d/portobello.sh

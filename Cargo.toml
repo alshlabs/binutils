@@ -5,7 +5,7 @@ members = ["cmd/*", "platform/*"]
 [workspace.package]
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/alshlabs/portobello"
+repository = "https://github.com/alshlabs/binutils"
 readme = "README.md"
 keywords = ["cli"]
 categories = ["command-line-utilities"]

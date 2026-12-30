@@ -6,7 +6,7 @@ use self_update::ReleaseAsset;
 use self_update::backends::github;
 
 const REPO_OWNER: &str = "alshlabs";
-const REPO_NAME: &str = "portobello";
+const REPO_NAME: &str = "binutils";
 
 pub fn check_for_update(options: &UpgradeOptions<'_>) -> anyhow::Result<Option<semver::Version>> {
   if is_prerelease(options.current_version)? {
