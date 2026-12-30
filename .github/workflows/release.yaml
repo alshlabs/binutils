@@ -2,7 +2,8 @@ name: Release
 
 concurrency:
   group: ${{ github.ref }}
-  cancel-in-progress: true
+  # Cancelling mid-publish could leave a package without its "-latest" release
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -262,17 +263,39 @@ jobs:
         run: |
           set -ex
 
-          # A cancelled or failed run can leave a draft behind
-          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
+          # A failed run can leave a draft behind, or be re-run after publishing
+          IS_DRAFT="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if [ "$IS_DRAFT" = "false" ]; then
+            exit 0
+          elif [ "$IS_DRAFT" = "true" ]; then
             gh release delete "$TAG" --yes
           fi
 
-          # "Latest" stays on the last portobello release: installed portobello binaries update from it
-          gh release create "$TAG" --draft --latest=false --target "$GITHUB_SHA" \
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" \
             --title "$NAME v$VERSION" --notes "Generating" \
             "artifacts/$NAME"-{linux-amd64,linux-arm64,macos-arm64,windows-amd64,windows-arm64}.tar.gz
 
-          gh release edit "$TAG" --draft=false --latest=false
+          gh release edit "$TAG" --draft=false
+      - name: Move Latest Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -ex
+
+          if gh release view "$NAME-next" >/dev/null 2>&1; then
+            gh release delete "$NAME-next" --yes
+          fi
+
+          gh release create "$NAME-next" --draft --target "$GITHUB_SHA" \
+            --title "$NAME latest" \
+            --notes "Published version: [v$VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG)" \
+            "artifacts/$NAME"-{linux-amd64,linux-arm64,macos-arm64,windows-amd64,windows-arm64}.tar.gz
+
+          if gh release view "$NAME-latest" >/dev/null 2>&1; then
+            gh release delete "$NAME-latest" --yes --cleanup-tag
+          fi
+
+          gh release edit "$NAME-next" --tag "$NAME-latest" --target "$GITHUB_SHA" --draft=false
       - name: Generate Changelog
         run: |
           payload="$(jq -n \

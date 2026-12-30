@@ -8,7 +8,7 @@ Portable installs of AI coding tools, one small binary per tool.
 
 ## Install
 
-Each binary has its own [releases](https://github.com/alshlabs/portobello/releases), tagged `<name>-v<version>`. To install `pi-subagent-mcp`, replace `dsh` with its name.
+Each binary has its own [releases](https://github.com/alshlabs/portobello/releases), tagged `<name>-v<version>`, and a `<name>-latest` release that always holds the newest one. To install `pi-subagent-mcp`, replace `dsh` with its name.
 
 _**MacOS Users**: MacOS uses ancient CLI utils. You need to manually update them to the modern GNU coreutils. Get modern ones via [brew](https://formulae.brew.sh/formula/coreutils) or use [uutils/coreutils](https://github.com/uutils/coreutils)._
 
@@ -18,13 +18,13 @@ _**Windows Users**: I recommend installing [MSYS2](https://www.msys2.org/), inst
 mkdir -p "$HOME/.local/portobello"
 
 # Linux AMD64
-curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-v0.1.0/dsh-linux-amd64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
+curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-latest/dsh-linux-amd64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
 
 # Linux ARM64
-curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-v0.1.0/dsh-linux-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
+curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-latest/dsh-linux-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
 
 # MacOS ARM64
-curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-v0.1.0/dsh-macos-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
+curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-latest/dsh-macos-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
 
 # If not already, add local/bin to PATH
 export PATH="$HOME/.local/bin:$PATH"
