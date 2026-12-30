@@ -1,6 +1,6 @@
 # Orca
 
-`portobello orca` runs a headless [Orca](https://github.com/stablyai/orca) server on Linux, with its web client. It downloads and updates Orca for you, and pairs every browser automatically (no pairing links), so it can sit behind your own authentication (for example nginx with SSO). It fails on other platforms.
+`orca` runs a headless [Orca](https://github.com/stablyai/orca) server on Linux, with its web client. It downloads and updates Orca for you, and pairs every browser automatically (no pairing links), so it can sit behind your own authentication (for example nginx with SSO). It fails on other platforms.
 
 ```bash
 orca serve                       # serve Orca on http://127.0.0.1:6768 (installs Orca on first run)
@@ -20,7 +20,7 @@ Other `serve` options go to Orca (`--supervise`, `--json`, ...; see `orca serve 
 - Linux on x64 or arm64, with the libraries an Electron app needs
 - `Xvfb` (e.g. `apt install xvfb`). Orca starts its own Xvfb when it uses its Electron server or renders browser panes.
 - About 800 MB of disk per install, plus about 300 MB while downloading
-- Optional: `setpriv` (util-linux, installed on most distributions), so Orca is stopped even if `portobello` is killed outright
+- Optional: `setpriv` (util-linux, installed on most distributions), so Orca is stopped even if the `orca` binary is killed outright
 
 ## How installs work
 
@@ -52,7 +52,7 @@ Why not a cookie: Orca's web client has no cookie or header to inject. It authen
 
 ## Security
 
-The proxy has no authentication of its own. Anything that can open a connection to it gets full access to Orca, including terminals running as the user `portobello` runs as. By default it only listens on `127.0.0.1`; with `--address` it listens where you say (and warns at startup if that isn't loopback). Behind the proxy, Orca's own checks on client addresses don't apply, because every connection reaches Orca from the proxy on loopback. So:
+The proxy has no authentication of its own. Anything that can open a connection to it gets full access to Orca, including terminals running as the user the `orca` binary runs as. By default it only listens on `127.0.0.1`; with `--address` it listens where you say (and warns at startup if that isn't loopback). Behind the proxy, Orca's own checks on client addresses don't apply, because every connection reaches Orca from the proxy on loopback. So:
 
 - **Put authentication in front of it for every path.** That includes the WebSocket upgrade on `/` and static assets, not just the page.
 - **Every authenticated user is the same paired Orca device**, with full shell access. Your SSO policy decides who gets a shell on this machine.
@@ -102,7 +102,7 @@ After=network-online.target
 
 [Service]
 Environment=PORTOBELLO_HOME=%h/.local/portobello/home
-ExecStart=%h/.local/portobello/portobello orca serve --supervise --port 6768
+ExecStart=%h/.local/portobello/orca serve --supervise --port 6768
 Restart=on-failure
 
 [Install]
@@ -114,7 +114,7 @@ systemctl --user enable --now orca
 loginctl enable-linger "$USER"          # keep it running after you log out
 
 # Update: install the new version, then restart onto it
-PORTOBELLO_HOME="$HOME/.local/portobello/home" portobello orca update && systemctl --user restart orca
+PORTOBELLO_HOME="$HOME/.local/portobello/home" orca update && systemctl --user restart orca
 ```
 
 Prefer this unit over `orca serve service install`. Orca's own service installer records the path of the versioned install, which a later update removes. It also skips the proxy.

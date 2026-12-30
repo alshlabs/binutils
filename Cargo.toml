@@ -1,20 +1,22 @@
-[package]
-name = "portobello"
+[workspace]
+resolver = "3"
+members = ["cmd/*", "platform/*"]
+
+[workspace.package]
 version = "0.0.0-local"
 edition = "2024"
-description = "A Rust CLI application with self-upgrade support"
 license = "MIT"
 repository = "https://github.com/alshlabs/portobello"
 readme = "README.md"
 keywords = ["cli"]
 categories = ["command-line-utilities"]
 
-[lints.rust]
+[workspace.lints.rust]
 elided_lifetimes_in_paths = "allow"
 rust_2018_idioms = { priority = -1, level = "deny" }
 unsafe_code = "forbid"
 
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }
 cargo = { level = "deny", priority = -1 }
 uninlined_format_args = "allow"
@@ -30,8 +32,9 @@ implicit_clone = "deny"
 clone_on_ref_ptr = "deny"
 rest_pat_in_fully_bound_structs = "deny"
 multiple_crate_versions = "allow"
+missing_errors_doc = "allow"
 
-[dependencies]
+[workspace.dependencies]
 agent-client-protocol = { version = "5", features = ["process"] }
 anyhow = "1.0.105"
 base64 = "0.23.1"
@@ -60,9 +63,16 @@ tar = "0.4.46"
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["full"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
-
-[target."cfg(windows)".dependencies]
 ctrlc = "3.5.4"
-
-[target.'cfg(unix)'.dependencies]
 nix = { version = "0.32.0", default-features = false, features = ["signal", "user"] }
+
+platform-archive = { path = "platform/archive" }
+platform-binstore = { path = "platform/binstore" }
+platform-exec = { path = "platform/exec" }
+platform-home = { path = "platform/home" }
+platform-http = { path = "platform/http" }
+platform-nodejs = { path = "platform/nodejs" }
+platform-npm = { path = "platform/npm" }
+platform-rpc = { path = "platform/rpc" }
+platform-self-update = { path = "platform/self-update" }
+platform-target = { path = "platform/target" }

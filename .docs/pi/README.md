@@ -19,9 +19,9 @@ Pi's own update check is turned off (`PI_SKIP_VERSION_CHECK=1`); use `pi update`
 Every argument after the harness name is forwarded to the harness, except for pi's wrapper subcommands:
 
 ```bash
-portobello pi                    # start pi
-portobello pi --session xxxx
-portobello pi exec -p "task"
+pi                    # start pi
+pi --session xxxx
+pi exec -p "task"
 ```
 
 ## Editors (ACP)

@@ -10,7 +10,7 @@ Lead with the outcome. No preamble, no restating the task, no filler. Bullets on
 
 ## Before you write
 
-Read the task and the code it touches. List every place your change must reach: callers, tests, docs (`README.md`, module doc comments, clap help), and the argv[0] dispatch in `src/main.rs`. Check what your change could break: files it would delete or overwrite in `PORTOBELLO_HOME`, a wrapped tool's arguments that stop reaching it, other platforms. That is scope. Extra features are not.
+Read the task and the code it touches. List every place your change must reach: callers, tests, docs (`README.md`, module doc comments, clap help), and the other crates that use it. Check what your change could break: files it would delete or overwrite in `PORTOBELLO_HOME`, a wrapped tool's arguments that stop reaching it, other platforms. That is scope. Extra features are not.
 
 ## The smallest complete change
 
@@ -19,7 +19,7 @@ These rules apply inside *Architecture* and *Rust conventions*. Where they confl
 Take the first option that fully works:
 
 1. Does it need to exist? Skip features, options and flexibility nobody asked for, and name them in one line. A vague request gets the smallest version that does the core job.
-2. Already in this codebase (a `platform` module, helper, pattern)? Use it through its public API, the way the surrounding code does.
+2. Already in this codebase (a `platform` crate, helper, pattern)? Use it through its public API, the way the surrounding code does.
 3. In std? Use it.
 4. A crate already in `Cargo.toml`? Use it. Never add a crate for a few lines.
 5. Can it be one line a reader gets at a glance? One line.
@@ -46,31 +46,32 @@ A change to Rust code or `Cargo.toml` is unfinished until it compiles, passes cl
 
 # Architecture
 
-One binary crate, `portobello`. It wraps third-party CLI tools (`pi`, `dsh`, `claude`, `opencode`, `orca`), downloading and updating them in a self-contained folder, and can update itself (`upgrade`).
+A Cargo workspace: one binary crate per command in `cmd/`, and shared library crates in `platform/`. The binaries wrap third-party CLI tools (`pi`, `dsh`, `claude`, `opencode`, `orca`, ...), downloading and updating them in a self-contained folder, and can update themselves (`self-update`).
 
-## Entry point
+## Workspace
 
-`src/main.rs` holds the top-level clap `Command` and dispatches to `cmd::<name>::main`. When the binary is run under a tool's name (argv[0] is `pi`, `claude`, …, through a symlink or rename), it skips the top-level subcommand and parses that tool's command directly. A new tool is added to both the `Commands` enum and the argv[0] match.
+Dependency versions and features, package metadata and lints are declared once in the root `Cargo.toml`; crates reference them with `workspace = true`. A new crate in `cmd/` or `platform/` joins the workspace automatically; a new `platform` crate is also added to `[workspace.dependencies]`.
 
 ## Commands
 
-`src/cmd/<name>/`, one folder per subcommand.
+`cmd/<name>/`, one binary crate per command. The folder, package and binary share the name.
 
-- `mod.rs` holds only `mod` declarations and `pub use` lines, one item each (`pub use self::main::main;`).
-- `main.rs` holds the clap args struct (`<Name>Command`) and `pub fn main(args: &<Name>Command) -> anyhow::Result<()>`. Its module doc comment describes the tool's behavior and where its files live.
-- A subcommand portobello handles itself lives in `cmd/<sub>/main.rs` with the same shape (e.g. `src/cmd/claude/cmd/update/main.rs`).
-- Wrappers forward all arguments to the wrapped tool (`trailing_var_arg`, `allow_hyphen_values`, help and version flags disabled) and intercept only what must be (`update`/`upgrade`, so the tool never installs itself outside `PORTOBELLO_HOME`). Parse an intercepted subcommand with clap so its help is generated; no hand-written usage text.
-- Wrappers replace themselves with the tool through `platform::exec` and disable the tool's own auto-updater.
-- A command never imports another command. Code two commands need moves to `platform`.
+- `src/main.rs` holds the `mod` declarations, the clap args struct (`<Name>Command`) and `fn main() -> anyhow::Result<()>`. Its module doc comment describes the tool's behavior and where its files live.
+- A subcommand the binary handles itself lives in `src/cmd/<sub>/main.rs` with `pub fn main(args: &<Name>Command)` (e.g. `cmd/claude/src/cmd/update/main.rs`). Its `mod.rs` holds only `mod` declarations and `pub use` lines, one item each (`pub use self::main::main;`).
+- Every binary exposes `self-update` through `platform_self_update` (`dsh portable self-update` for dsh).
+- Wrappers forward all arguments to the wrapped tool (`trailing_var_arg`, `allow_hyphen_values`, help and version flags disabled) and intercept only what must be (`self-update`, and `update`/`upgrade` so the tool never installs itself outside `PORTOBELLO_HOME`). Parse an intercepted subcommand with clap so its help is generated; no hand-written usage text.
+- Wrappers replace themselves with the tool through `platform_exec` and disable the tool's own auto-updater.
+- A command never depends on another command's crate. Code two commands need moves to `platform`. `pi-subagent-mcp` runs the `pi` binary next to it.
 
 ## Platform
 
-`src/platform/<name>/`: shared code with no knowledge of any one tool. Same `mod.rs` rule.
+`platform/<name>/`: library crates named `platform-<name>`, shared code with no knowledge of any one tool. `lib.rs` follows the `mod.rs` rule.
 
 - `home`: `cmd_home(name)` is `<PORTOBELLO_HOME>/<name>`. `PORTOBELLO_HOME` defaults to `<exe_dir>/.portobello`. Every tool keeps its files under its own folder; the tool's own config stays where the tool puts it.
 - `binstore`: versioned single-binary installs (`versions/<v>/<bin>`, `channels/<name>`), checksum-verified, atomic, garbage-collected.
 - `nodejs`: a portable Node.js with tools installed globally into it.
 - `rpc`: newline-delimited JSON-RPC messages for stdio servers.
+- `self-update`: replaces the running binary with `<bin>-<os>-<arch>.tar.gz` from the latest GitHub release.
 - `archive`, `http`, `exec`, `target`: extraction, downloads, process replacement, OS/arch/libc detection.
 
 ## Docs
@@ -112,11 +113,11 @@ Only `orca` and `bento tui` are async (tokio; `bento tui` drives the `agent-clie
 - No blocking calls inside `async fn`; use the async equivalent or `spawn_blocking`.
 - Never hold a `MutexGuard` or other non-`Send` value across `.await`.
 - Every spawned task's `JoinHandle` is awaited or its errors are otherwise observed.
-- Downloads go through `platform::http::get`, which has no overall timeout on purpose so large downloads on slow connections finish.
+- Downloads go through `platform_http::get`, which has no overall timeout on purpose so large downloads on slow connections finish.
 
 ## Security
 
-- Verify every download against a checksum from the release source before installing or running it. Known gap: `platform::nodejs` (pi, dsh) does not verify the Node.js archive yet; do not copy that.
+- Verify every download against a checksum from the release source before installing or running it. Known gap: `platform_nodejs` (pi, dsh) does not verify the Node.js archive yet; do not copy that.
 - Never trust paths from archives or release metadata: validate versions and names before joining them onto a path.
 - No secrets or credentials in source, config files or output.
 - New dependencies: none with known advisories, none without recent maintenance, none that duplicate an existing dependency.
@@ -140,7 +141,7 @@ Do not leave comments unless absolutely necessary. The default is no comment; co
 - Never comment the obvious: no narration of the next line, no restating a name, type or signature, no section banners or `//` separators.
 - Comment intent or a reason, never a description of what the code does.
 - Doc comments on clap structs and fields are user-facing help text; write them for the user.
-- Module doc comments on `cmd/<name>/main.rs` describe the command; keep them accurate.
+- Module doc comments on `cmd/<name>/src/main.rs` describe the command; keep them accurate.
 - Add a comment only when omitting it would plausibly cause a wrong "fix" later.
 - Leave existing comments alone unless your change makes them wrong.
 
@@ -153,5 +154,5 @@ Do not leave comments unless absolutely necessary. The default is no comment; co
 | `cargo clippy --fix --all-targets --workspace --allow-dirty` | Fix clippy warnings automatically. |
 | `cargo test --quiet` | Unit tests. |
 | `cargo xfmt` | Format (CI runs `cargo xfmt --check`). |
-| `cargo build --quiet` | Build `target/debug/portobello`. |
-| `PORTOBELLO_HOME=/tmp/pb-test cargo run -- <cmd> ...` | Run a command against a throwaway home. |
+| `cargo build --quiet` | Build every binary into `target/debug/`. |
+| `PORTOBELLO_HOME=/tmp/pb-test cargo run -p <cmd> -- ...` | Run a command against a throwaway home. |

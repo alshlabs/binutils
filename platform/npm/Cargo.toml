@@ -1,0 +1,21 @@
+[package]
+name = "platform-npm"
+description = "Entry points of globally installed npm packages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+platform-nodejs.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -19,7 +19,7 @@ claude update --check            # only report whether an update is available
 The channel is chosen by, in order: `--channel`, then `$PORTOBELLO_CLAUDE_CHANNEL`, then the last `--channel` you used, then `latest`. The environment variable doesn't change the saved default.
 
 ```bash
-portobello claude -p "task"
+claude -p "task"
 ```
 
 ## How installs work

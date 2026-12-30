@@ -5,8 +5,8 @@
 Every argument after the harness name is forwarded to the harness:
 
 ```bash
-portobello dsh web               # start dsh's web UI
-portobello dsh headless "task"
+dsh web               # start dsh's web UI
+dsh headless "task"
 ```
 
 ## Portable commands

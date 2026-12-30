@@ -1,0 +1,19 @@
+[package]
+name = "platform-self-update"
+description = "Replaces the running binary with its latest release"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+self_update.workspace = true
+semver.workspace = true

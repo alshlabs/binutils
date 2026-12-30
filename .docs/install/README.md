@@ -1,5 +1,7 @@
 # Install
 
+> **Note:** the repository now builds one binary per command, but the published releases still contain the single `portobello` binary. The steps below apply to those releases until the release workflow is updated. To use the new binaries, build from source and keep them in one folder: `cargo build --release`.
+
 Download the executable for your platform from the [latest release](https://github.com/alshlabs/portobello/releases/latest) and put it on your `PATH`. I normally do so under `$HOME/.local/portobello`, with the harnesses' files in a `home` folder next to it.
 
 Releases are built for Linux (AMD64, ARM64), MacOS (Apple Silicon) and Windows (AMD64, ARM64).
@@ -131,4 +133,4 @@ cargo clippy --all-targets --workspace -- -D warnings   # lints, as run in CI
 
 Every push to `main` is built for all platforms and published as a GitHub release by `.github/workflows/release.yaml`.
 
-Each command lives in `src/cmd/<name>`. Logic shared between commands (downloading and installing Node.js, versioned binary installs, archives, HTTP, process exec, the home folder) lives in `src/platform/<name>`. See `AGENTS.md` for the conventions.
+Each command is a binary crate in `cmd/<name>`. Logic shared between commands (downloading and installing Node.js, versioned binary installs, archives, HTTP, process exec, the home folder) lives in library crates in `platform/<name>`. See `AGENTS.md` for the conventions.

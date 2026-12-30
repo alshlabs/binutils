@@ -1,13 +1,15 @@
 # Portobello 🍄‍🟫
 
-Portable installs of AI coding tools, from a single binary.
+Portable installs of AI coding tools, one small binary per tool.
 
-- One native executable for every harness, which upgrades itself.
+- One native executable per harness, which updates itself.
 - Native harnesses are downloaded straight from their publishers, checksum-verified, and kept out of your global install folders.
 - Each harness gets its own Node.js when it needs one, so `nvm`, `fnm` or a broken `corepack` can't take it away.
 - Everything lives in one folder. Delete it to uninstall.
 
 ## Install
+
+> **Note:** the repository now builds one binary per command, but the published releases still contain the single `portobello` binary. The steps below apply to those releases until the release workflow is updated. To use the new binaries, build from source and keep them in one folder: `cargo build --release`.
 
 _**MacOS Users**: MacOS uses ancient CLI utils. You need to manually update them to the modern GNU coreutils. Get modern ones via [brew](https://formulae.brew.sh/formula/coreutils) or use [uutils/coreutils](https://github.com/uutils/coreutils)._
 
@@ -52,21 +54,23 @@ bento
 
 ## Update and Uninstall
 
-```bash
-# Update every installed harness, then portobello itself
-portobello update
+Each binary updates its own harness, and itself:
 
-# Update only portobello itself
-portobello update --self
+| Binary | Update the harness | Update the binary |
+| --- | --- | --- |
+| `pi` | `pi update` | `pi self-update` |
+| `dsh` | `dsh portable update` | `dsh portable self-update` |
+| `claude` | `claude update` | `claude self-update` |
+| `opencode` | `opencode update` | `opencode self-update` |
+| `lightpanda` | `lightpanda update` | `lightpanda self-update` |
+| `chrome-devtools-mcp` | `chrome-devtools-mcp update` | `chrome-devtools-mcp self-update` |
+| `orca` | `orca update` | `orca self-update` |
+| `bento` | | `bento self-update` |
+| `pi-subagent-mcp` | | `pi-subagent-mcp self-update` |
 
-# Reinstall even when already up to date
-portobello update --force
+`self-update --check` only reports whether an update is available. `self-update` doesn't work until releases are published per binary.
 
-# Uninstall
-rm -rf "$HOME/.local/portobello" "$HOME/.local/bin/portobello"
-```
-
-`update` only touches harnesses that are already installed in `$PORTOBELLO_HOME`. `upgrade`, `up` and `u` are aliases. Each harness keeps its own update command (`pi update`, `dsh portable update`, `claude update`, `opencode update`, `lightpanda update`, `chrome-devtools-mcp update`, `orca update`) for updating one of them.
+To uninstall, delete the binaries and `$PORTOBELLO_HOME` (by default `.portobello` next to the binaries).
 
 Windows, multi-user and uninstall: [`.docs/install`](.docs/install/README.md).
 
@@ -85,12 +89,12 @@ Windows, multi-user and uninstall: [`.docs/install`](.docs/install/README.md).
 
 ## Pi subagent MCP
 
-`portobello pi-subagent-mcp` runs an MCP server over stdio that exposes three tools to other agents: `run` delegates a task to `pi` and returns its final answer and session ID, `list_sessions` returns the 20 most recently used sessions newest first with seconds since each was last used, and `list_models` lists the models `pi` can use with the thinking levels each supports. Pass `session_id` to `run` to continue a session with its context kept; its `cwd`, `model` and `read_only` settings are fixed when the session is created. `thinking` sets the thinking level and can change on every run (`off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; `pi` uses the nearest level the model supports). Without it, a new session uses `pi`'s own setting and a continued one the level it last used. Progress is written to MCP progress notifications and to a log under `PI_RUN_DIR` (default `~/.cache/pi-run`). Sessions live under `PI_RUN_DIR/sessions/<id>/`. A new session whose first run saves no conversation is removed; other sessions are never deleted automatically. `PI_MODEL` sets the default model (default `prospecta/deepseek-flash`). Log times are UTC.
+`pi-subagent-mcp` runs an MCP server over stdio that exposes three tools to other agents: `run` delegates a task to `pi` and returns its final answer and session ID, `list_sessions` returns the 20 most recently used sessions newest first with seconds since each was last used, and `list_models` lists the models `pi` can use with the thinking levels each supports. Pass `session_id` to `run` to continue a session with its context kept; its `cwd`, `model` and `read_only` settings are fixed when the session is created. `thinking` sets the thinking level and can change on every run (`off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; `pi` uses the nearest level the model supports). Without it, a new session uses `pi`'s own setting and a continued one the level it last used. Progress is written to MCP progress notifications and to a log under `PI_RUN_DIR` (default `~/.cache/pi-run`). Sessions live under `PI_RUN_DIR/sessions/<id>/`. A new session whose first run saves no conversation is removed; other sessions are never deleted automatically. `PI_MODEL` sets the default model (default `prospecta/deepseek-flash`). Log times are UTC.
 
-All tools use portobello's own `pi`, installing it on first use, whether or not `pi` is on `PATH`. Cancelling a call or closing the server's stdin stops the `pi` it started.
+All tools use the `pi` binary in the same folder as `pi-subagent-mcp`, whether or not `pi` is on `PATH`; it installs Pi on first use. Cancelling a call or closing the server's stdin stops the `pi` it started.
 
 ```bash
-portobello pi-subagent-mcp
+pi-subagent-mcp
 ```
 
 ## Bento

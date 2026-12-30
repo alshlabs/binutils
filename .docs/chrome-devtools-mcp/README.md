@@ -5,7 +5,7 @@
 Every argument after the command name is forwarded to the server:
 
 ```bash
-portobello chrome-devtools-mcp --browser-url http://127.0.0.1:9222
+chrome-devtools-mcp --browser-url http://127.0.0.1:9222
 ```
 
 ## Updating
