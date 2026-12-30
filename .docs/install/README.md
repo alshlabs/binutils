@@ -105,6 +105,6 @@ cargo xfmt --check                                      # formatting (cargo inst
 cargo clippy --all-targets --workspace -- -D warnings   # lints, as run in CI
 ```
 
-To release a binary, bump `version` in its `cmd/<name>/Cargo.toml` and merge to `main`. `.github/workflows/release.yaml` builds every binary whose `<name>-v<version>` release doesn't exist yet, publishes it, and moves `<name>-latest` to it.
+To release a binary, bump `version` in its `cmd/<name>/Cargo.toml` (the folder is in snake_case, e.g. `cmd/git_ai`) and merge to `main`. `.github/workflows/release.yaml` builds every binary whose `<name>-v<version>` release doesn't exist yet, publishes it, and moves `<name>-latest` to it.
 
 Each command is a binary crate in `cmd/<name>`. Logic shared between commands (downloading and installing Node.js, versioned binary installs, archives, HTTP, process exec, the home folder) lives in library crates in `platform/<name>`. See `AGENTS.md` for the conventions.

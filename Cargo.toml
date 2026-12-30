@@ -33,6 +33,16 @@ rest_pat_in_fully_bound_structs = "deny"
 multiple_crate_versions = "allow"
 missing_errors_doc = "allow"
 
+[profile.release]
+opt-level = 3
+debug = false
+lto = true
+strip = "debuginfo"
+panic = 'unwind'
+incremental = false
+codegen-units = 1
+rpath = false
+
 [workspace.dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
@@ -83,5 +93,5 @@ platform-nodejs = { path = "platform/nodejs" }
 platform-npm = { path = "platform/npm" }
 platform-prompt = { path = "platform/prompt" }
 platform-rpc = { path = "platform/rpc" }
-platform-self-update = { path = "platform/self-update" }
+platform-self-update = { path = "platform/self_update" }
 platform-target = { path = "platform/target" }

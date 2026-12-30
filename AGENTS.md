@@ -54,7 +54,7 @@ Dependency versions and features, package metadata and lints are declared once i
 
 ## Commands
 
-`cmd/<name>/`, one binary crate per command. The folder, package and binary share the name.
+`cmd/<name>/`, one binary crate per command. The package and binary share the name; the folder is the same name in snake_case (`cmd/browser_mcp` builds `browser-mcp`). Crate and module folders are always snake_case.
 
 - `src/main.rs` holds the `mod` declarations, the clap args struct (`<Name>Command`) and `fn main() -> anyhow::Result<()>`. Its module doc comment describes the tool's behavior and where its files live.
 - A subcommand the binary handles itself lives in `src/cmd/<sub>/main.rs` with `pub fn main(args: &<Name>Command)`. Its `mod.rs` holds only `mod` declarations and `pub use` lines, one item each (`pub use self::main::main;`).
@@ -65,14 +65,14 @@ Dependency versions and features, package metadata and lints are declared once i
 
 ## Platform
 
-`platform/<name>/`: library crates named `platform-<name>`, shared code with no knowledge of any one tool. `lib.rs` follows the `mod.rs` rule.
+`platform/<name>/`: library crates named `platform-<name>` (folder in snake_case, package in dash-case), shared code with no knowledge of any one tool. `lib.rs` follows the `mod.rs` rule.
 
 - `home`: `cmd_home(name)` is `<PORTOBELLO_HOME>/<name>`. `PORTOBELLO_HOME` defaults to `<exe_dir>/.portobello`. Every tool keeps its files under its own folder; the tool's own config stays where the tool puts it.
 - `binstore`: versioned single-binary installs (`versions/<v>/<bin>`, `channels/<name>`), checksum-verified, atomic, garbage-collected.
 - `nodejs`: a portable Node.js with tools installed globally into it.
 - `prompt`: yes/no confirmation on the terminal.
 - `rpc`: newline-delimited JSON-RPC messages for stdio servers.
-- `self-update`: replaces the running binary with `<bin>-<os>-<arch>.tar.gz` from the binary's newest `<bin>-v<version>` GitHub release.
+- `self_update`: replaces the running binary with `<bin>-<os>-<arch>.tar.gz` from the binary's newest `<bin>-v<version>` GitHub release.
 - `archive`, `http`, `exec`, `target`: extraction, downloads, process replacement, OS/arch/libc detection.
 
 ## Docs
