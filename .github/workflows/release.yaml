@@ -21,29 +21,28 @@ jobs:
     outputs:
       RELEASES: ${{ steps.generate.outputs.RELEASES }}
       PACKAGES: ${{ steps.generate.outputs.PACKAGES }}
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAGS: ${{ steps.generate.outputs.TAGS }}
     steps:
       - uses: actions/checkout@v7
       - run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+      - uses: taiki-e/install-action@v2
+        with: { tool: "just@1.60.0" }
       - id: generate
         run: |
           set -ex
 
-          PUBLISHED="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')"
+          STATUS="$(just update-check)"
+          printf '```\n%s\n```\n' "$STATUS" >> "$GITHUB_STEP_SUMMARY"
 
-          RELEASES="$(cargo metadata --no-deps --format-version 1 | jq -c --arg published "$PUBLISHED" '
-            ($published | split("\n")) as $tags
-            | [
-                .packages[]
-                | select(any(.targets[]; .kind == ["bin"]))
-                | {name, version, tag: "\(.name)-v\(.version)"}
-                | select(.tag | IN($tags[]) | not)
-              ]
-          ')"
+          RELEASES="$(jq -Rnc '[
+            inputs / " "
+            | select(.[0] == "release")
+            | {name: .[1], version: (.[2] | ltrimstr("v")), tag: "\(.[1])-\(.[2])"}
+          ]' <<< "$STATUS")"
 
           echo "RELEASES=$RELEASES" >> "$GITHUB_OUTPUT"
           echo "PACKAGES=$(jq -r 'map(.name) | join(" ")' <<< "$RELEASES")" >> "$GITHUB_OUTPUT"
+          echo "TAGS=$(jq -r 'map(.tag) | join(" ")' <<< "$RELEASES")" >> "$GITHUB_OUTPUT"
 
   test:
     name: 🧪 Test
@@ -88,6 +87,7 @@ jobs:
     if: needs.version.outputs.RELEASES != '[]'
     env:
       PACKAGES: ${{ needs.version.outputs.PACKAGES }}
+      TAGS: ${{ needs.version.outputs.TAGS }}
     steps:
       - uses: actions/checkout@v7
       - run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && echo "$HOME/.cargo/bin" >> $GITHUB_PATH
@@ -98,6 +98,7 @@ jobs:
       - run: rustup target add x86_64-unknown-linux-musl
       - uses: taiki-e/install-action@v2
         with: { tool: "just@1.60.0" }
+      - run: just set-versions $TAGS
       - run: just build x86_64-unknown-linux-musl $PACKAGES
       - run: |
           mkdir -p artifacts
@@ -122,6 +123,7 @@ jobs:
     if: needs.version.outputs.RELEASES != '[]'
     env:
       PACKAGES: ${{ needs.version.outputs.PACKAGES }}
+      TAGS: ${{ needs.version.outputs.TAGS }}
     steps:
       - uses: actions/checkout@v7
       - run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && echo "$HOME/.cargo/bin" >> $GITHUB_PATH
@@ -132,6 +134,7 @@ jobs:
       - run: rustup target add aarch64-unknown-linux-musl
       - uses: taiki-e/install-action@v2
         with: { tool: "just@1.60.0" }
+      - run: just set-versions $TAGS
       - run: just build aarch64-unknown-linux-musl $PACKAGES
       - run: |
           mkdir -p artifacts
@@ -156,6 +159,7 @@ jobs:
     if: needs.version.outputs.RELEASES != '[]'
     env:
       PACKAGES: ${{ needs.version.outputs.PACKAGES }}
+      TAGS: ${{ needs.version.outputs.TAGS }}
     steps:
       - uses: actions/checkout@v7
       - run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && echo "$HOME/.cargo/bin" >> $GITHUB_PATH
@@ -164,6 +168,7 @@ jobs:
       - run: rustup target add aarch64-apple-darwin
       - uses: taiki-e/install-action@v2
         with: { tool: "just@1.60.0" }
+      - run: just set-versions $TAGS
       - run: just build aarch64-apple-darwin $PACKAGES
       - run: |
           mkdir -p artifacts
@@ -188,6 +193,7 @@ jobs:
     if: needs.version.outputs.RELEASES != '[]'
     env:
       PACKAGES: ${{ needs.version.outputs.PACKAGES }}
+      TAGS: ${{ needs.version.outputs.TAGS }}
     steps:
       - uses: actions/checkout@v7
       - run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && echo "$HOME/.cargo/bin" >> $GITHUB_PATH
@@ -196,6 +202,7 @@ jobs:
       - run: rustup target add x86_64-pc-windows-msvc
       - uses: taiki-e/install-action@v2
         with: { tool: "just@1.60.0" }
+      - run: just set-versions $TAGS
       - run: just build x86_64-pc-windows-msvc $PACKAGES
       - run: |
           mkdir -p artifacts
@@ -220,6 +227,7 @@ jobs:
     if: needs.version.outputs.RELEASES != '[]'
     env:
       PACKAGES: ${{ needs.version.outputs.PACKAGES }}
+      TAGS: ${{ needs.version.outputs.TAGS }}
     steps:
       - uses: actions/checkout@v7
       - run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && echo "$HOME/.cargo/bin" >> $GITHUB_PATH
@@ -228,6 +236,7 @@ jobs:
       - run: rustup target add aarch64-pc-windows-msvc
       - uses: taiki-e/install-action@v2
         with: { tool: "just@1.60.0" }
+      - run: just set-versions $TAGS
       - run: just build aarch64-pc-windows-msvc $PACKAGES
       - run: |
           mkdir -p artifacts

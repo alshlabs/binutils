@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "browser-mcp"
-version = "0.0.36"
+version = "0.0.0-local"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-xfmt"
-version = "0.0.37"
+version = "0.0.0-local"
 dependencies = [
  "anyhow",
  "clap",
@@ -773,7 +773,7 @@ dependencies = [
 
 [[package]]
 name = "dsh"
-version = "0.0.1"
+version = "0.0.0-local"
 dependencies = [
  "anyhow",
  "clap",
@@ -886,7 +886,7 @@ checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
 name = "flatdir"
-version = "0.0.5"
+version = "0.0.0-local"
 dependencies = [
  "anyhow",
  "clap",
@@ -1086,7 +1086,7 @@ dependencies = [
 
 [[package]]
 name = "git-ai"
-version = "0.0.56"
+version = "0.0.0-local"
 dependencies = [
  "anyhow",
  "clap",
@@ -1953,7 +1953,7 @@ dependencies = [
 
 [[package]]
 name = "pi-subagent-mcp"
-version = "0.0.1"
+version = "0.0.0-local"
 dependencies = [
  "anyhow",
  "clap",
@@ -2094,7 +2094,7 @@ dependencies = [
 
 [[package]]
 name = "procplot"
-version = "0.0.8"
+version = "0.0.0-local"
 dependencies = [
  "anyhow",
  "clap",
@@ -2410,7 +2410,7 @@ dependencies = [
 
 [[package]]
 name = "rrm"
-version = "0.0.12"
+version = "0.0.0-local"
 dependencies = [
  "anyhow",
  "clap",
@@ -2539,7 +2539,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "sail-proxy-rs"
-version = "0.0.34"
+version = "0.0.0-local"
 dependencies = [
  "anyhow",
  "clap",
@@ -3445,7 +3445,7 @@ dependencies = [
 
 [[package]]
 name = "vacpack"
-version = "0.0.25"
+version = "0.0.0-local"
 dependencies = [
  "anyhow",
  "clap",

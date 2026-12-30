@@ -101,10 +101,14 @@ just build x86_64-unknown-linux-musl
 just build x86_64-unknown-linux-musl git-ai rrm
 ```
 
-The harness, Node.js and pnpm versions that `dsh` ships are pinned at the top of `cmd/dsh/justfile`. After changing one, bump `version` in `cmd/dsh/Cargo.toml` to release it.
+### Releases
 
-`just update-check [name...]` lists the binaries that changed since their GitHub release, including through the `platform` crates they use. Run it without a name in `cmd/<name>` to check only that one. It ignores Markdown files, only mentions changes to shared files such as `Cargo.lock`, and doesn't look for new harness versions on npm.
+A merge to `main` releases every binary that changed: `.github/workflows/release.yaml` builds it, publishes the contents of its `target/out/<name>` as `<name>-<os>-<arch>.tar.gz` in the release `<name>-v<version>`, and moves `<name>-latest` to it.
 
-To release a binary, bump `version` in its `cmd/<name>/Cargo.toml` (the folder is in snake_case, e.g. `cmd/git_ai`) and merge to `main`. `.github/workflows/release.yaml` runs `just build` for every binary whose `<name>-v<version>` release doesn't exist yet, publishes the contents of its `target/out/<name>` as `<name>-<os>-<arch>.tar.gz`, and moves `<name>-latest` to it.
+Versions come from the release tags. The source says `0.0.0-local`, and the workflow replaces that with the patch version after the binary's newest `<name>-v*` tag. For a minor or major release, set the version to start from in `cmd/<name>/Cargo.toml` (the folder is in snake_case, e.g. `cmd/git_ai`): `0.1.0-local` releases `0.1.0`, then `0.1.1`.
+
+`just update-check [name...]` lists what the next push to `main` releases, and why. Changes to the `platform` crates and the dependencies a binary uses count; Markdown files don't. Run it without a name in `cmd/<name>` to check only that one.
+
+The harness, Node.js and pnpm versions that `dsh` ships are pinned at the top of `cmd/dsh/justfile`. Changing one releases a new `dsh`; new harness versions on npm aren't detected.
 
 Each command is a binary crate in `cmd/<name>`. Logic shared between commands (finding the bundled Node.js and its packages, self-updating, process exec) lives in library crates in `platform/<name>`. See `AGENTS.md` for the conventions.
