@@ -111,6 +111,6 @@ just build x86_64-unknown-linux-musl git-ai rrm
 
 The Node.js, harness and pnpm versions that `just build` puts in `target/out/dsh` are pinned at the top of `cmd/dsh/justfile`.
 
-To release a binary, bump `version` in its `cmd/<name>/Cargo.toml` (the folder is in snake_case, e.g. `cmd/git_ai`) and merge to `main`. `.github/workflows/release.yaml` builds every binary whose `<name>-v<version>` release doesn't exist yet, publishes it, and moves `<name>-latest` to it.
+To release a binary, bump `version` in its `cmd/<name>/Cargo.toml` (the folder is in snake_case, e.g. `cmd/git_ai`) and merge to `main`. `.github/workflows/release.yaml` runs `just build` for every binary whose `<name>-v<version>` release doesn't exist yet, publishes the contents of its `target/out/<name>` as `<name>-<os>-<arch>.tar.gz`, and moves `<name>-latest` to it.
 
-Each command is a binary crate in `cmd/<name>`. Logic shared between commands (downloading and installing Node.js, versioned binary installs, archives, HTTP, process exec, the home folder) lives in library crates in `platform/<name>`. See `AGENTS.md` for the conventions.
+Each command is a binary crate in `cmd/<name>`. Logic shared between commands (downloading and installing Node.js, archives, HTTP, process exec, the home folder) lives in library crates in `platform/<name>`. See `AGENTS.md` for the conventions.

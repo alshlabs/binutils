@@ -2003,21 +2003,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "platform-binstore"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "platform-archive",
- "platform-download",
- "platform-home",
- "semver",
- "sha2 0.11.3",
- "tar",
- "tempfile",
-]
-
-[[package]]
 name = "platform-download"
 version = "0.1.0"
 dependencies = [
@@ -2085,10 +2070,6 @@ dependencies = [
  "self_update",
  "semver",
 ]
-
-[[package]]
-name = "platform-target"
-version = "0.1.0"
 
 [[package]]
 name = "portable-atomic"

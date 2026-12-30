@@ -69,12 +69,11 @@ Dependency versions and features, package metadata and lints are declared once i
 `platform/<name>/`: library crates named `platform-<name>` (folder in snake_case, package in dash-case), shared code with no knowledge of any one tool. `lib.rs` follows the `mod.rs` rule.
 
 - `home`: `cmd_home(name)` is `<PORTOBELLO_HOME>/<name>`. `PORTOBELLO_HOME` defaults to `<exe_dir>/.portobello`. Every tool keeps its files under its own folder; the tool's own config stays where the tool puts it.
-- `binstore`: versioned single-binary installs (`versions/<v>/<bin>`, `channels/<name>`), checksum-verified, atomic, garbage-collected.
 - `nodejs`: a portable Node.js with tools installed globally into it.
 - `prompt`: yes/no confirmation on the terminal.
 - `rpc`: newline-delimited JSON-RPC messages for stdio servers.
 - `self_update`: replaces the running binary with `<bin>-<os>-<arch>.tar.gz` from the binary's newest `<bin>-v<version>` GitHub release.
-- `archive`, `download`, `exec`, `target`: extraction, downloads, process replacement, OS/arch/libc detection.
+- `archive`, `download`, `exec`: extraction, downloads, process replacement.
 
 ## Docs
 
