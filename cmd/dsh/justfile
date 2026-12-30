@@ -1,5 +1,4 @@
-# The crate has the version of the harness it ships, plus an optional +<n>
-dsh_version := `sed -n 's/^version = "\([^"+]*\).*/\1/p' Cargo.toml`
+harness_version := "0.4.0-rc.2"
 node_version := "v26.15.1"
 pnpm_version := "12.31.0"
 
@@ -36,7 +35,7 @@ build target:
   nodejs="$out/dsh/lib/nodejs"
   # Written last and kept outside the archived folder, so an interrupted or outdated install is redone
   stamp="$out/.dsh-nodejs"
-  contents="$platform {{node_version}} {{dsh_version}} {{pnpm_version}} {{allow_scripts}}"
+  contents="$platform {{node_version}} {{harness_version}} {{pnpm_version}} {{allow_scripts}}"
   if [ ! -d "$nodejs" ] || [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$contents" ]; then
     rm -rf "$stamp" "$out/dsh/lib"
     mkdir -p "$out/dsh/lib"
@@ -72,13 +71,17 @@ build target:
     export PATH="$bin:$PATH"
     node "$modules/npm/bin/npm-cli.js" install -g --prefix "$nodejs" \
       "--allow-scripts={{allow_scripts}}" \
-      "@deepseek-ai/dsh@{{dsh_version}}" "pnpm@{{pnpm_version}}"
+      "@deepseek-ai/dsh@{{harness_version}}" "pnpm@{{pnpm_version}}"
 
     printf '%s' "$contents" > "$stamp"
   fi
 
   version="$("$out/dsh/bin/dsh$exe" --version)"
-  if [ "$version" != "{{dsh_version}}" ]; then
-    echo "dsh: expected version {{dsh_version}}, got '$version'" >&2
+  if [ "$version" != "{{harness_version}}" ]; then
+    echo "dsh: expected harness version {{harness_version}}, got '$version'" >&2
     exit 1
   fi
+
+# Show whether this command changed since its GitHub release
+update-check:
+  @"{{just_executable()}}" --justfile ../../justfile update-check dsh

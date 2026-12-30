@@ -101,7 +101,9 @@ just build x86_64-unknown-linux-musl
 just build x86_64-unknown-linux-musl git-ai rrm
 ```
 
-`dsh` has the version of the harness it ships, so changing `version` in `cmd/dsh/Cargo.toml` changes the harness. Append `+1` to release the same harness again. The Node.js and pnpm versions are pinned at the top of `cmd/dsh/justfile`.
+The harness, Node.js and pnpm versions that `dsh` ships are pinned at the top of `cmd/dsh/justfile`. After changing one, bump `version` in `cmd/dsh/Cargo.toml` to release it.
+
+`just update-check [name...]` lists the binaries that changed since their GitHub release, including through the `platform` crates they use. Run it without a name in `cmd/<name>` to check only that one. It ignores Markdown files, only mentions changes to shared files such as `Cargo.lock`, and doesn't look for new harness versions on npm.
 
 To release a binary, bump `version` in its `cmd/<name>/Cargo.toml` (the folder is in snake_case, e.g. `cmd/git_ai`) and merge to `main`. `.github/workflows/release.yaml` runs `just build` for every binary whose `<name>-v<version>` release doesn't exist yet, publishes the contents of its `target/out/<name>` as `<name>-<os>-<arch>.tar.gz`, and moves `<name>-latest` to it.
 

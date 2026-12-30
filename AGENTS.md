@@ -50,7 +50,7 @@ A Cargo workspace: one binary crate per command in `cmd/`, and shared library cr
 
 ## Workspace
 
-Dependency versions and features, package metadata and lints are declared once in the root `Cargo.toml`; crates reference them with `workspace = true`. The exceptions are `version`, as each crate sets its own semver version in its `Cargo.toml`, and `readme`, which points at the crate's own `README.md`. Bumping a `cmd` crate's version releases it: a push to `main` publishes `<name>-v<version>` for every binary that has no such release yet, and republishes the same files as `<name>-latest`. `dsh` has the version of the harness it ships, which `cmd/dsh/justfile` reads from its `Cargo.toml`; append `+<n>` to release the same harness again. A new crate in `cmd/` or `platform/` joins the workspace automatically; a new `platform` crate is also added to `[workspace.dependencies]`.
+Dependency versions and features, package metadata and lints are declared once in the root `Cargo.toml`; crates reference them with `workspace = true`. The exceptions are `version`, as each crate sets its own semver version in its `Cargo.toml`, and `readme`, which points at the crate's own `README.md`. Bumping a `cmd` crate's version releases it: a push to `main` publishes `<name>-v<version>` for every binary that has no such release yet, and republishes the same files as `<name>-latest`. The harness, Node.js and pnpm versions `dsh` ships are pinned in `cmd/dsh/justfile`; changing one needs a bump of `dsh` to release it. A new crate in `cmd/` or `platform/` joins the workspace automatically; a new `platform` crate is also added to `[workspace.dependencies]`.
 
 ## Commands
 
@@ -154,3 +154,4 @@ Do not leave comments unless absolutely necessary. The default is no comment; co
 | `cargo xfmt` | Format (CI runs `cargo xfmt --check`). |
 | `cargo build --quiet` | Build every binary into `target/debug/`. |
 | `just build <target> [name...]` | Release build of the named commands (default: all) into `target/out/<name>`. `dsh` downloads Node.js and must be built on the target's own OS and CPU. |
+| `just update-check [name...]` | List the commands (default: all) whose sources, including the `platform` crates they use, changed since their GitHub release. Fetches the release tags. In `cmd/<name>`, `just update-check` checks that command. |

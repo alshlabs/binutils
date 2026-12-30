@@ -17,8 +17,7 @@
 //! the harness, so `dsh update` would boot a profile named "update". There is no
 //! `self-update`: a new version is installed by extracting its archive.
 //!
-//! This crate's version is the version of the harness it ships. `+<n>` is appended to release
-//! the same harness again.
+//! The versions of the harness, Node.js and pnpm are pinned in the `justfile`.
 
 use std::env;
 use std::ffi::OsString;

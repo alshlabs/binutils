@@ -30,10 +30,10 @@ Profiles and credentials stay in `$DSH_HOME` (by default `~/.dsh`). npm and pnpm
 
 ## Versions
 
-`dsh` has the version of the harness it ships: `dsh-v0.4.0-rc.2` contains `@deepseek-ai/dsh@0.4.0-rc.2`. A `+1` at the end is a new release of the same harness, for example with a newer Node.js.
+`dsh` releases have their own version, separate from the harness's. `dsh --version` prints the version of the harness.
 
 ## Updating
 
 There is no `self-update`. Delete the folder and extract the [latest release](https://github.com/alshlabs/binutils/releases/tag/dsh-latest) again, see [Install](../../.docs/install/README.md).
 
-Versions up to 0.0.1 installed the harness into `$PORTOBELLO_HOME/dsh` (by default `.portobello/dsh` next to the binary), which can be deleted. If pnpm then reports an "Unexpected store location" for a profile with plugins, run `dsh portable pnpm install` in that profile's folder (`~/.dsh/profiles/<name>`) once.
+Older versions installed the harness into `$PORTOBELLO_HOME/dsh` (by default `.portobello/dsh` next to the binary), which can be deleted. If pnpm then reports an "Unexpected store location" for a profile with plugins, run `dsh portable pnpm install` in that profile's folder (`~/.dsh/profiles/<name>`) once.
