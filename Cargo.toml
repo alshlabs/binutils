@@ -82,10 +82,7 @@ uhttp = { version = "0.37.0", features = ["json", "router"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 walkdir = "2.5.1"
 
-platform-archive = { path = "platform/archive" }
-platform-download = { path = "platform/download" }
 platform-exec = { path = "platform/exec" }
-platform-home = { path = "platform/home" }
 platform-nodejs = { path = "platform/nodejs" }
 platform-npm = { path = "platform/npm" }
 platform-prompt = { path = "platform/prompt" }

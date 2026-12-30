@@ -1,5 +1,6 @@
+# The crate has the version of the harness it ships, plus an optional +<n>
+dsh_version := `sed -n 's/^version = "\([^"+]*\).*/\1/p' Cargo.toml`
 node_version := "v26.15.1"
-dsh_version := "0.4.0-rc.2"
 pnpm_version := "12.31.0"
 
 # Packages whose install scripts may run: native modules the harness needs, and pnpm,
@@ -36,43 +37,48 @@ build target:
   # Written last and kept outside the archived folder, so an interrupted or outdated install is redone
   stamp="$out/.dsh-nodejs"
   contents="$platform {{node_version}} {{dsh_version}} {{pnpm_version}} {{allow_scripts}}"
-  if [ -d "$nodejs" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$contents" ]; then
-    exit 0
+  if [ ! -d "$nodejs" ] || [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$contents" ]; then
+    rm -rf "$stamp" "$out/dsh/lib"
+    mkdir -p "$out/dsh/lib"
+
+    tmp="$(mktemp -d "$out/.dsh-download.XXXXXX")"
+    trap 'rm -rf "$tmp"' EXIT
+
+    name="node-{{node_version}}-$platform"
+    if [ -n "$exe" ]; then archive="$name.zip"; else archive="$name.tar.gz"; fi
+    url="https://nodejs.org/dist/{{node_version}}"
+    echo "Downloading $url/$archive" >&2
+    curl -fsSL -o "$tmp/$archive" "$url/$archive"
+    curl -fsSL -o "$tmp/SHASUMS256.txt" "$url/SHASUMS256.txt"
+
+    expected="$(awk -v file="$archive" '$2 == file { print $1 }' "$tmp/SHASUMS256.txt")"
+    if command -v sha256sum >/dev/null; then sha256=(sha256sum); else sha256=(shasum -a 256); fi
+    actual="$("${sha256[@]}" < "$tmp/$archive" | awk '{ print $1 }')"
+    if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+      echo "dsh: checksum mismatch for $archive: expected '$expected', got '$actual'" >&2
+      exit 1
+    fi
+
+    if [ -n "$exe" ]; then
+      unzip -q "$tmp/$archive" -d "$tmp"
+      bin="$nodejs" modules="$nodejs/node_modules"
+    else
+      tar -xzf "$tmp/$archive" -C "$tmp"
+      bin="$nodejs/bin" modules="$nodejs/lib/node_modules"
+    fi
+    mv "$tmp/$name" "$nodejs"
+
+    # --prefix: a prefix in the user's .npmrc would install the packages elsewhere
+    export PATH="$bin:$PATH"
+    node "$modules/npm/bin/npm-cli.js" install -g --prefix "$nodejs" \
+      "--allow-scripts={{allow_scripts}}" \
+      "@deepseek-ai/dsh@{{dsh_version}}" "pnpm@{{pnpm_version}}"
+
+    printf '%s' "$contents" > "$stamp"
   fi
-  rm -rf "$stamp" "$out/dsh/lib"
-  mkdir -p "$out/dsh/lib"
 
-  tmp="$(mktemp -d "$out/.dsh-download.XXXXXX")"
-  trap 'rm -rf "$tmp"' EXIT
-
-  name="node-{{node_version}}-$platform"
-  if [ -n "$exe" ]; then archive="$name.zip"; else archive="$name.tar.gz"; fi
-  url="https://nodejs.org/dist/{{node_version}}"
-  echo "Downloading $url/$archive" >&2
-  curl -fsSL -o "$tmp/$archive" "$url/$archive"
-  curl -fsSL -o "$tmp/SHASUMS256.txt" "$url/SHASUMS256.txt"
-
-  expected="$(awk -v file="$archive" '$2 == file { print $1 }' "$tmp/SHASUMS256.txt")"
-  if command -v sha256sum >/dev/null; then sha256=(sha256sum); else sha256=(shasum -a 256); fi
-  actual="$("${sha256[@]}" < "$tmp/$archive" | awk '{ print $1 }')"
-  if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
-    echo "dsh: checksum mismatch for $archive: expected '$expected', got '$actual'" >&2
+  version="$("$out/dsh/bin/dsh$exe" --version)"
+  if [ "$version" != "{{dsh_version}}" ]; then
+    echo "dsh: expected version {{dsh_version}}, got '$version'" >&2
     exit 1
   fi
-
-  if [ -n "$exe" ]; then
-    unzip -q "$tmp/$archive" -d "$tmp"
-    bin="$nodejs" modules="$nodejs/node_modules"
-  else
-    tar -xzf "$tmp/$archive" -C "$tmp"
-    bin="$nodejs/bin" modules="$nodejs/lib/node_modules"
-  fi
-  mv "$tmp/$name" "$nodejs"
-
-  # --prefix: a prefix in the user's .npmrc would install the packages elsewhere
-  export PATH="$bin:$PATH"
-  node "$modules/npm/bin/npm-cli.js" install -g --prefix "$nodejs" \
-    "--allow-scripts={{allow_scripts}}" \
-    "@deepseek-ai/dsh@{{dsh_version}}" "pnpm@{{pnpm_version}}"
-
-  printf '%s' "$contents" > "$stamp"

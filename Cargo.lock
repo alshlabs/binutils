@@ -773,17 +773,14 @@ dependencies = [
 
 [[package]]
 name = "dsh"
-version = "0.0.1"
+version = "0.4.0-rc.2"
 dependencies = [
  "anyhow",
  "clap",
+ "dunce",
  "platform-exec",
- "platform-home",
  "platform-nodejs",
  "platform-npm",
- "platform-self-update",
- "semver",
- "serde_json",
 ]
 
 [[package]]
@@ -1992,25 +1989,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
-name = "platform-archive"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "tar",
- "tempfile",
- "zip",
-]
-
-[[package]]
-name = "platform-download"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "reqwest",
-]
-
-[[package]]
 name = "platform-exec"
 version = "0.1.0"
 dependencies = [
@@ -2019,21 +1997,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "platform-home"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dunce",
-]
-
-[[package]]
 name = "platform-nodejs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "platform-archive",
- "platform-download",
- "tempfile",
 ]
 
 [[package]]

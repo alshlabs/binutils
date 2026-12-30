@@ -10,7 +10,7 @@ Lead with the outcome. No preamble, no restating the task, no filler. Bullets on
 
 ## Before you write
 
-Read the task and the code it touches. List every place your change must reach: callers, tests, docs (the root and crate `README.md`, module doc comments, clap help), and the other crates that use it. Check what your change could break: files it would delete or overwrite in `PORTOBELLO_HOME`, a wrapped tool's arguments that stop reaching it, other platforms. That is scope. Extra features are not.
+Read the task and the code it touches. List every place your change must reach: callers, tests, docs (the root and crate `README.md`, module doc comments, clap help), and the other crates that use it. Check what your change could break: files it would delete or overwrite, a wrapped tool's arguments that stop reaching it, other platforms. That is scope. Extra features are not.
 
 ## The smallest complete change
 
@@ -40,17 +40,17 @@ A change to Rust code or `Cargo.toml` is unfinished until it compiles, passes cl
 
 - Check the host target only. Do not cross-compile or add targets; CI builds and tests Linux, macOS and Windows. Code behind `cfg(target_os = ...)` for another OS must still be written to compile there, so read it carefully.
 - `cargo test` and `cargo clippy` do not rebuild the binary; run `cargo build` before trying a change by hand.
-- Try a wrapper change by hand with a throwaway `PORTOBELLO_HOME` (e.g. `/tmp/pb-test`), never the user's real one, and delete it afterwards.
+- Try a `dsh` change by hand with `just build <host target> dsh`, then `target/out/dsh/bin/dsh` with a throwaway `DSH_HOME`, never the user's real one.
 - Changes that touch no Rust code or manifest skip the loop.
 - Your closing "skipped or not checked" line covers validation: say what did not run, and which platforms went untested.
 
 # Architecture
 
-A Cargo workspace: one binary crate per command in `cmd/`, and shared library crates in `platform/`. The binaries wrap third-party CLI tools (`dsh`), downloading and updating them in a self-contained folder, or are tools of their own (`rrm`, `git-ai`), and can update themselves (`self-update`).
+A Cargo workspace: one binary crate per command in `cmd/`, and shared library crates in `platform/`. The binaries wrap third-party CLI tools they are released with (`dsh`), or are tools of their own (`rrm`, `git-ai`) that can update themselves (`self-update`).
 
 ## Workspace
 
-Dependency versions and features, package metadata and lints are declared once in the root `Cargo.toml`; crates reference them with `workspace = true`. The exceptions are `version`, as each crate sets its own semver version in its `Cargo.toml`, and `readme`, which points at the crate's own `README.md`. Bumping a `cmd` crate's version releases it: a push to `main` publishes `<name>-v<version>` for every binary that has no such release yet, and republishes the same files as `<name>-latest`. A new crate in `cmd/` or `platform/` joins the workspace automatically; a new `platform` crate is also added to `[workspace.dependencies]`.
+Dependency versions and features, package metadata and lints are declared once in the root `Cargo.toml`; crates reference them with `workspace = true`. The exceptions are `version`, as each crate sets its own semver version in its `Cargo.toml`, and `readme`, which points at the crate's own `README.md`. Bumping a `cmd` crate's version releases it: a push to `main` publishes `<name>-v<version>` for every binary that has no such release yet, and republishes the same files as `<name>-latest`. `dsh` has the version of the harness it ships, which `cmd/dsh/justfile` reads from its `Cargo.toml`; append `+<n>` to release the same harness again. A new crate in `cmd/` or `platform/` joins the workspace automatically; a new `platform` crate is also added to `[workspace.dependencies]`.
 
 ## Commands
 
@@ -59,8 +59,8 @@ Dependency versions and features, package metadata and lints are declared once i
 - `src/main.rs` holds the `mod` declarations, the clap args struct (`<Name>Command`) and `fn main() -> anyhow::Result<()>`. Its module doc comment describes the tool's behavior and where its files live.
 - `justfile` assembles the command's release files in `target/out/<name>` from the binary the root `justfile` compiled. It sets `bin` and imports `cmd/common.just`; only a command that ships more than its binary (`dsh`) has its own `build` recipe. Recipes must run in bash 3.2 (macOS) and Git Bash.
 - A subcommand the binary handles itself lives in `src/cmd/<sub>/main.rs` with `pub fn main(args: &<Name>Command)`. Its `mod.rs` holds only `mod` declarations and `pub use` lines, one item each (`pub use self::main::main;`).
-- Every binary exposes `self-update` through `platform_self_update` (`dsh portable self-update` for dsh).
-- Wrappers forward all arguments to the wrapped tool (`trailing_var_arg`, `allow_hyphen_values`, help and version flags disabled) and intercept only what must be (`self-update`, and `update`/`upgrade` so the tool never installs itself outside `PORTOBELLO_HOME`). Parse an intercepted subcommand with clap so its help is generated; no hand-written usage text.
+- Every binary exposes `self-update` through `platform_self_update`, except `dsh`, which is more than one file and is updated by extracting a new archive.
+- Wrappers forward all arguments to the wrapped tool (`trailing_var_arg`, `allow_hyphen_values`, help and version flags disabled) and intercept only what must be. Parse an intercepted subcommand with clap so its help is generated; no hand-written usage text.
 - Wrappers replace themselves with the tool through `platform_exec` and disable the tool's own auto-updater.
 - A command never depends on another command's crate. Code two commands need moves to `platform`. `pi-subagent-mcp` runs the `pi` wrapper next to it, which is no longer built here.
 
@@ -68,12 +68,12 @@ Dependency versions and features, package metadata and lints are declared once i
 
 `platform/<name>/`: library crates named `platform-<name>` (folder in snake_case, package in dash-case), shared code with no knowledge of any one tool. `lib.rs` follows the `mod.rs` rule.
 
-- `home`: `cmd_home(name)` is `<PORTOBELLO_HOME>/<name>`. `PORTOBELLO_HOME` defaults to `<exe_dir>/.portobello`. Every tool keeps its files under its own folder; the tool's own config stays where the tool puts it.
-- `nodejs`: a portable Node.js with tools installed globally into it.
+- `nodejs`: paths inside a portable Node.js install.
 - `prompt`: yes/no confirmation on the terminal.
 - `rpc`: newline-delimited JSON-RPC messages for stdio servers.
 - `self_update`: replaces the running binary with `<bin>-<os>-<arch>.tar.gz` from the binary's newest `<bin>-v<version>` GitHub release.
-- `archive`, `download`, `exec`: extraction, downloads, process replacement.
+- `npm`: entry points of packages installed globally in that Node.js.
+- `exec`: process replacement.
 
 ## Docs
 
@@ -111,13 +111,11 @@ Non-test code contains no `unsafe` and nothing that can panic.
 
 ## Concurrency
 
-Everything is blocking (`reqwest::blocking`); do not introduce async.
-
-- Downloads go through `platform_download::get`, which has no overall timeout on purpose so large downloads on slow connections finish.
+Everything is blocking; do not introduce async.
 
 ## Security
 
-- Verify every download against a checksum from the release source before installing or running it. Known gap: `platform_nodejs` (dsh) does not verify the Node.js archive yet; do not copy that.
+- Verify every download against a checksum from the release source before installing or running it.
 - Never trust paths from archives or release metadata: validate versions and names before joining them onto a path.
 - No secrets or credentials in source, config files or output.
 - New dependencies: none with known advisories, none without recent maintenance, none that duplicate an existing dependency.
@@ -131,7 +129,7 @@ Everything is blocking (`reqwest::blocking`); do not introduce async.
 
 - Unit tests live in a `#[cfg(test)] mod tests` block at the bottom of the file they test.
 - New non-trivial logic (a branch, a parser, version or asset selection, checksum handling) gets the fewest tests that exercise each behavior it adds and each edge case it handles. Trivial changes need none.
-- Tests never hit the network or the real `PORTOBELLO_HOME`; use `tempfile` and data fixtures.
+- Tests never hit the network or the user's real files; use `tempfile` and data fixtures.
 - A bug fix leaves a test that fails without the fix.
 
 ## Comments
@@ -156,4 +154,3 @@ Do not leave comments unless absolutely necessary. The default is no comment; co
 | `cargo xfmt` | Format (CI runs `cargo xfmt --check`). |
 | `cargo build --quiet` | Build every binary into `target/debug/`. |
 | `just build <target> [name...]` | Release build of the named commands (default: all) into `target/out/<name>`. `dsh` downloads Node.js and must be built on the target's own OS and CPU. |
-| `PORTOBELLO_HOME=/tmp/pb-test cargo run -p <cmd> -- ...` | Run a command against a throwaway home. |

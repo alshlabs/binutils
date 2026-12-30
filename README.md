@@ -1,36 +1,37 @@
 # Binutils
 
-Portable installs of AI coding tools, and small command line tools, one binary each.
+Portable installs of AI coding tools, and small command line tools.
 
-- One native executable per tool, which updates itself.
-- Each harness gets its own Node.js when it needs one, so `nvm`, `fnm` or a broken `corepack` can't take it away.
+- One native executable per tool, which updates itself (except `dsh`).
+- Each harness ships with its own Node.js when it needs one, so `nvm`, `fnm` or a broken `corepack` can't take it away.
 - Everything lives in one folder. Delete it to uninstall.
 
 ## Install
 
-Each binary has its own [releases](https://github.com/alshlabs/binutils/releases), tagged `<name>-v<version>`, and a `<name>-latest` release that always holds the newest one. To install another tool, replace `dsh` with its name.
+Each binary has its own [releases](https://github.com/alshlabs/binutils/releases), tagged `<name>-v<version>`, and a `<name>-latest` release that always holds the newest one. The steps below install `dsh`, which has a folder of its own. Every other tool is a single binary: extract it straight into `$HOME/.local/portobello`.
 
 _**MacOS Users**: MacOS uses ancient CLI utils. You need to manually update them to the modern GNU coreutils. Get modern ones via [brew](https://formulae.brew.sh/formula/coreutils) or use [uutils/coreutils](https://github.com/uutils/coreutils)._
 
 _**Windows Users**: I recommend installing [MSYS2](https://www.msys2.org/), installing zsh, omzsh and [uutils/coreutils](https://github.com/uutils/coreutils). WSL2 is also alright if you're happy with the VM workflow that comes with it._
 
 ```bash
-mkdir -p "$HOME/.local/portobello"
+# Also removes an older version
+rm -rf "$HOME/.local/portobello/dsh" && mkdir -p "$HOME/.local/portobello/dsh" "$HOME/.local/bin"
 
 # Linux AMD64
-curl -L --url https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-linux-amd64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
+curl -L --url https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-linux-amd64.tar.gz | tar -xzf - -C "$HOME/.local/portobello/dsh"
 
 # Linux ARM64
-curl -L --url https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-linux-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
+curl -L --url https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-linux-arm64.tar.gz | tar -xzf - -C "$HOME/.local/portobello/dsh"
 
 # MacOS ARM64
-curl -L --url https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-macos-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
+curl -L --url https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-macos-arm64.tar.gz | tar -xzf - -C "$HOME/.local/portobello/dsh"
 
 # If not already, add local/bin to PATH
 export PATH="$HOME/.local/bin:$PATH"
 
 # Link dsh there
-ln -sr "$HOME/.local/portobello/dsh" "$HOME/.local/bin/dsh"
+ln -sf "$HOME/.local/portobello/dsh/bin/dsh" "$HOME/.local/bin/dsh"
 
 # Then call it directly
 dsh
@@ -38,16 +39,9 @@ dsh
 
 ## Update and Uninstall
 
-Each binary updates its own harness, and itself:
+To update `dsh`, and the harness and Node.js it ships with, run the install steps again. Every other binary updates itself with `<name> self-update`; `self-update --check` only reports whether an update is available.
 
-| Binary | Update the harness | Update the binary |
-| --- | --- | --- |
-| `dsh` | `dsh portable update` | `dsh portable self-update` |
-| Every other binary | | `<name> self-update` |
-
-`self-update --check` only reports whether an update is available.
-
-To uninstall, delete the binaries and `$PORTOBELLO_HOME` (by default `.portobello` next to the binaries).
+To uninstall, delete `$HOME/.local/portobello`, and the links to it in `$HOME/.local/bin`.
 
 Windows, multi-user and uninstall: [`.docs/install`](.docs/install/README.md).
 
