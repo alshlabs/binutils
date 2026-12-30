@@ -1,8 +1,8 @@
 # Install
 
-> **Note:** the repository now builds one binary per command, but the published releases still contain the single `portobello` binary. The steps below apply to those releases until the release workflow is updated. To use the new binaries, build from source and keep them in one folder: `cargo build --release`.
+Each binary has its own [releases](https://github.com/alshlabs/portobello/releases), tagged `<name>-v<version>`. The steps below install `dsh`; for `pi-subagent-mcp`, replace the name and version.
 
-Download the executable for your platform from the [latest release](https://github.com/alshlabs/portobello/releases/latest) and put it on your `PATH`. I normally do so under `$HOME/.local/portobello`, with the harnesses' files in a `home` folder next to it.
+Download the executable for your platform and put it on your `PATH`. I normally do so under `$HOME/.local/portobello`, with the harnesses' files in a `home` folder next to it.
 
 Releases are built for Linux (AMD64, ARM64), MacOS (Apple Silicon) and Windows (AMD64, ARM64).
 
@@ -11,22 +11,19 @@ Releases are built for Linux (AMD64, ARM64), MacOS (Apple Silicon) and Windows (
 
 # Linux AMD64
 mkdir -p "$HOME/.local/portobello" && \
-curl -L --url https://github.com/alshlabs/portobello/releases/latest/download/portobello-linux-amd64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
+curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-v0.1.0/dsh-linux-amd64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
 
 # Linux ARM64
 mkdir -p "$HOME/.local/portobello" && \
-curl -L --url https://github.com/alshlabs/portobello/releases/latest/download/portobello-linux-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
+curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-v0.1.0/dsh-linux-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
 
 # MacOS ARM64 (Apple Silicon)
 mkdir -p "$HOME/.local/portobello" && \
-curl -L --url https://github.com/alshlabs/portobello/releases/latest/download/portobello-macos-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
+curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-v0.1.0/dsh-macos-arm64.tar.gz | tar -xvzf - -C "$HOME/.local/portobello"
 
 # Add these lines to your ~/.bashrc or ~/.zshrc
 export PORTOBELLO_HOME="$HOME/.local/portobello/home"
 export PATH="$HOME/.local/portobello:$PATH"
-
-# Optional: call the harnesses by name
-ln -s "$HOME/.local/portobello/portobello" "$HOME/.local/portobello/dsh"
 
 # Run it
 dsh web
@@ -42,16 +39,13 @@ $dir = "$HOME\.local\portobello"
 New-Item -ItemType Directory -Force $dir | Out-Null
 
 # Windows AMD64
-curl.exe -L -o "$env:TEMP\portobello.tar.gz" https://github.com/alshlabs/portobello/releases/latest/download/portobello-windows-amd64.tar.gz
+curl.exe -L -o "$env:TEMP\dsh.tar.gz" https://github.com/alshlabs/portobello/releases/download/dsh-v0.1.0/dsh-windows-amd64.tar.gz
 
 # Windows ARM64
-curl.exe -L -o "$env:TEMP\portobello.tar.gz" https://github.com/alshlabs/portobello/releases/latest/download/portobello-windows-arm64.tar.gz
+curl.exe -L -o "$env:TEMP\dsh.tar.gz" https://github.com/alshlabs/portobello/releases/download/dsh-v0.1.0/dsh-windows-arm64.tar.gz
 
-tar -xvzf "$env:TEMP\portobello.tar.gz" -C $dir
-Remove-Item "$env:TEMP\portobello.tar.gz"
-
-# Optional: call the harnesses by name
-Set-Content "$dir\dsh.cmd" "@portobello dsh %*"
+tar -xvzf "$env:TEMP\dsh.tar.gz" -C $dir
+Remove-Item "$env:TEMP\dsh.tar.gz"
 
 # Set PORTOBELLO_HOME and add the folder to your PATH (for this terminal, and for new terminals)
 $env:PORTOBELLO_HOME = "$dir\home"
@@ -83,11 +77,10 @@ Remove-Item -Recurse -Force "$HOME\.local\portobello"
 You may have several users on your system and want them all to share the same harness installs.
 
 ```bash
-# Linux AMD64 (use portobello-linux-arm64 or portobello-macos-arm64 for other platforms)
+# Linux AMD64 (use dsh-linux-arm64 or dsh-macos-arm64 for other platforms)
 sudo mkdir -p "/usr/local/portobello" "/usr/local/bin" && \
-curl -L --url https://github.com/alshlabs/portobello/releases/latest/download/portobello-linux-amd64.tar.gz | sudo tar -xvzf - -C "/usr/local/portobello" && \
-sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/portobello" && \
-sudo ln -sf "/usr/local/portobello/portobello" "/usr/local/bin/dsh"
+curl -L --url https://github.com/alshlabs/portobello/releases/download/dsh-v0.1.0/dsh-linux-amd64.tar.gz | sudo tar -xvzf - -C "/usr/local/portobello" && \
+sudo ln -sf "/usr/local/portobello/dsh" "/usr/local/bin/dsh"
 
 # Every user needs the same PORTOBELLO_HOME, e.g. in /etc/environment or /etc/profile.d/portobello.sh
 export PORTOBELLO_HOME="/usr/local/portobello/home"
@@ -99,9 +92,8 @@ sudo --preserve-env=PORTOBELLO_HOME dsh --version
 dsh web
 
 # Upgrade (as root)
-sudo portobello update
-# or only portobello itself
-sudo portobello update --self
+sudo --preserve-env=PORTOBELLO_HOME dsh portable update
+sudo dsh portable self-update
 ```
 
 ## Development
@@ -113,6 +105,6 @@ cargo xfmt --check                                      # formatting (cargo inst
 cargo clippy --all-targets --workspace -- -D warnings   # lints, as run in CI
 ```
 
-Every push to `main` is built for all platforms and published as a GitHub release by `.github/workflows/release.yaml`.
+To release a binary, bump `version` in its `cmd/<name>/Cargo.toml` and merge to `main`. `.github/workflows/release.yaml` builds every binary whose `<name>-v<version>` release doesn't exist yet and publishes it.
 
 Each command is a binary crate in `cmd/<name>`. Logic shared between commands (downloading and installing Node.js, versioned binary installs, archives, HTTP, process exec, the home folder) lives in library crates in `platform/<name>`. See `AGENTS.md` for the conventions.

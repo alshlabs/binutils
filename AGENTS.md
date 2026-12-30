@@ -50,7 +50,7 @@ A Cargo workspace: one binary crate per command in `cmd/`, and shared library cr
 
 ## Workspace
 
-Dependency versions and features, package metadata and lints are declared once in the root `Cargo.toml`; crates reference them with `workspace = true`. The exception is `version`: each crate sets its own semver version in its `Cargo.toml`. A new crate in `cmd/` or `platform/` joins the workspace automatically; a new `platform` crate is also added to `[workspace.dependencies]`.
+Dependency versions and features, package metadata and lints are declared once in the root `Cargo.toml`; crates reference them with `workspace = true`. The exception is `version`: each crate sets its own semver version in its `Cargo.toml`. Bumping a `cmd` crate's version releases it: a push to `main` publishes `<name>-v<version>` for every binary that has no such release yet. A new crate in `cmd/` or `platform/` joins the workspace automatically; a new `platform` crate is also added to `[workspace.dependencies]`.
 
 ## Commands
 
@@ -71,7 +71,7 @@ Dependency versions and features, package metadata and lints are declared once i
 - `binstore`: versioned single-binary installs (`versions/<v>/<bin>`, `channels/<name>`), checksum-verified, atomic, garbage-collected.
 - `nodejs`: a portable Node.js with tools installed globally into it.
 - `rpc`: newline-delimited JSON-RPC messages for stdio servers.
-- `self-update`: replaces the running binary with `<bin>-<os>-<arch>.tar.gz` from the latest GitHub release.
+- `self-update`: replaces the running binary with `<bin>-<os>-<arch>.tar.gz` from the binary's newest `<bin>-v<version>` GitHub release.
 - `archive`, `http`, `exec`, `target`: extraction, downloads, process replacement, OS/arch/libc detection.
 
 ## Docs

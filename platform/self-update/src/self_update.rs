@@ -1,4 +1,4 @@
-//! `<bin> self-update` replaces the running binary with the one in the latest release.
+//! `<bin> self-update` replaces the running binary with the one in its latest `<bin>-v<version>` release.
 
 use anyhow::Context;
 

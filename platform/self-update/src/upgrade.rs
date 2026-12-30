@@ -13,20 +13,11 @@ pub fn check_for_update(options: &UpgradeOptions<'_>) -> anyhow::Result<Option<s
     return Ok(None);
   }
 
-  let releases = configure(options).build()?.get_latest_release()?;
-
-  let Some(release) = releases.latest() else {
-    return Ok(None);
-  };
-
-  let current_version = semver::Version::parse(options.current_version)?;
-  let remote_version = normalize_tag(release.version())?;
-
-  if current_version < remote_version {
-    return Ok(Some(remote_version));
-  }
-
-  Ok(None)
+  configure(options)
+    .build()?
+    .is_update_available()?
+    .map(|release| Ok(semver::Version::parse(release.version())?))
+    .transpose()
 }
 
 #[derive(Debug)]
@@ -63,6 +54,7 @@ fn configure(options: &UpgradeOptions<'_>) -> github::UpdateBuilder {
   builder
     .repo_owner(REPO_OWNER)
     .repo_name(REPO_NAME)
+    .tag_prefix(format!("{}-v", options.bin_name))
     .bin_name(options.bin_name)
     .current_version(options.current_version)
     .asset_matcher(move |assets| select_asset(&bin_name, assets))
@@ -73,11 +65,6 @@ fn configure(options: &UpgradeOptions<'_>) -> github::UpdateBuilder {
 
 fn is_prerelease(version: &str) -> anyhow::Result<bool> {
   Ok(!semver::Version::parse(version)?.pre.is_empty())
-}
-
-fn normalize_tag(tag: &str) -> anyhow::Result<semver::Version> {
-  let tag = tag.strip_prefix('v').unwrap_or(tag);
-  Ok(semver::Version::parse(tag)?)
 }
 
 fn select_asset(
