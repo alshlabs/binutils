@@ -58,7 +58,8 @@ build target:
     fi
 
     if [ -n "$exe" ]; then
-      unzip -q "$tmp/$archive" -d "$tmp"
+      # Git Bash has no unzip and its tar can't read zip files, the one in Windows can
+      "$SYSTEMROOT/System32/tar.exe" -xf "$tmp/$archive" -C "$tmp"
       bin="$nodejs" modules="$nodejs/node_modules"
     else
       tar -xzf "$tmp/$archive" -C "$tmp"
