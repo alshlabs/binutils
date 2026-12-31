@@ -343,6 +343,7 @@ const ALIAS_KEYS: &[(&str, &str)] = &[
 const MODIFIER_MASK_CONTROL: i64 = 2;
 const MODIFIER_MASK_ALT: i64 = 1;
 const MODIFIER_MASK_META: i64 = 4;
+const MODIFIER_MASK_SHIFT: i64 = 8;
 
 pub(crate) fn parse_key(key_input: &str) -> Result<Vec<String>, String> {
   let mut current = String::new();
@@ -465,6 +466,7 @@ fn modifier_mask(held: &[&'static KeyDefinition]) -> i64 {
         "Control" => MODIFIER_MASK_CONTROL,
         "Alt" => MODIFIER_MASK_ALT,
         "Meta" => MODIFIER_MASK_META,
+        "Shift" => MODIFIER_MASK_SHIFT,
         _ => 0,
       }
   })
@@ -509,4 +511,20 @@ pub(crate) async fn key_event(
     .map_err(|error| error.to_string())?;
 
   Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+  use super::modifier_mask;
+  use super::resolve_key;
+
+  #[test]
+  fn shift_sets_its_own_bit_and_combines_with_other_modifiers() {
+    let shift = resolve_key("Shift").expect("Shift is a known key");
+    let control = resolve_key("Control").expect("Control is a known key");
+
+    assert_eq!(modifier_mask(&[shift]), 8);
+    assert_eq!(modifier_mask(&[control, shift]), 10);
+  }
 }

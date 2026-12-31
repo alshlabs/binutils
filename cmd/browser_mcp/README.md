@@ -36,4 +36,6 @@ and the first tool call pays the startup cost once.
 Call `list_pages` to see the tabs that are already open, or `new_page` to open
 one. The other page-scoped tools address a page by the id that either returns.
 `select_page` marks a page as selected, which `list_pages` reports, and can bring
-its tab to the front.
+its tab to the front. Chrome's internal pages (`chrome://`, `chrome-untrusted://`,
+`chrome-extension://` and `devtools://`) are not listed, except the new tab and
+`chrome://inspect`.

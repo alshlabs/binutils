@@ -1,3 +1,5 @@
+use chromiumoxide::cdp::js_protocol::runtime::ExceptionDetails;
+use chromiumoxide::cdp::js_protocol::runtime::RemoteObject;
 use chromiumoxide::error::CdpError;
 use rmcp::model::ErrorData;
 use rmcp::schemars;
@@ -114,6 +116,23 @@ pub fn internal(error: CdpError) -> ErrorData {
   ErrorData::internal_error(error.to_string(), None)
 }
 
+pub fn exception_reason(exception: &ExceptionDetails) -> String {
+  exception
+    .exception
+    .as_ref()
+    .and_then(thrown_text)
+    .unwrap_or_else(|| exception.text.clone())
+}
+
+fn thrown_text(object: &RemoteObject) -> Option<String> {
+  match (&object.description, &object.value) {
+    (Some(description), _) => Some(description.clone()),
+    (None, Some(serde_json::Value::String(text))) => Some(text.clone()),
+    (None, Some(value)) => Some(value.to_string()),
+    (None, None) => None,
+  }
+}
+
 /// An ID that a JSON client sent as a float.
 pub fn whole_number(id: f64) -> Option<u64> {
   format!("{id}").parse().ok()
@@ -152,8 +171,70 @@ impl PageWindow {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+  use chromiumoxide::cdp::js_protocol::runtime::ExceptionDetails;
+  use serde_json::json;
+
   use super::PageWindow;
+  use super::exception_reason;
+
+  fn reason(exception: serde_json::Value) -> String {
+    let details: ExceptionDetails = serde_json::from_value(exception).unwrap();
+    exception_reason(&details)
+  }
+
+  #[test]
+  fn exception_reason_uses_the_description_of_an_error() {
+    let text = reason(json!({
+      "exceptionId": 1,
+      "text": "Uncaught",
+      "lineNumber": 0,
+      "columnNumber": 0,
+      "exception": {
+        "type": "object",
+        "subtype": "error",
+        "className": "Error",
+        "description": "Error: boom\n    at <anonymous>:1:7"
+      }
+    }));
+    assert_eq!(text, "Error: boom\n    at <anonymous>:1:7");
+  }
+
+  #[test]
+  fn exception_reason_uses_the_value_of_a_thrown_string() {
+    let text = reason(json!({
+      "exceptionId": 1,
+      "text": "Uncaught",
+      "lineNumber": 0,
+      "columnNumber": 0,
+      "exception": { "type": "string", "value": "boom" }
+    }));
+    assert_eq!(text, "boom");
+  }
+
+  #[test]
+  fn exception_reason_serializes_the_value_of_a_thrown_object() {
+    let text = reason(json!({
+      "exceptionId": 1,
+      "text": "Uncaught",
+      "lineNumber": 0,
+      "columnNumber": 0,
+      "exception": { "type": "object", "value": { "code": 1 } }
+    }));
+    assert_eq!(text, r#"{"code":1}"#);
+  }
+
+  #[test]
+  fn exception_reason_falls_back_to_the_exception_text() {
+    let text = reason(json!({
+      "exceptionId": 1,
+      "text": "Uncaught",
+      "lineNumber": 0,
+      "columnNumber": 0
+    }));
+    assert_eq!(text, "Uncaught");
+  }
 
   #[test]
   fn windows_cover_the_list_and_invalid_pages_show_the_first() {

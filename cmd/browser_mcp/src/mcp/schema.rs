@@ -205,8 +205,6 @@ fn apply_default(
   let default = match (tool_name, name) {
     ("get_css_styles", "pageSize") => Value::from(10),
     ("get_css_styles", "pageIdx") => Value::from(0),
-    ("lighthouse_audit", "mode") => Value::from("navigation"),
-    ("lighthouse_audit", "device") => Value::from("desktop"),
     ("list_console_messages", "includePreservedMessages" | "includeStackTraces")
     | ("list_network_requests", "includePreservedRequests") => Value::Bool(false),
     ("performance_start_trace", "reload" | "autoStop") => Value::Bool(true),

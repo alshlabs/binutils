@@ -19,9 +19,9 @@ use crate::mcp::tools::common::internal;
 
 const AUTO_STOP_DELAY: Duration = Duration::from_secs(5);
 
-// Puppeteer's bufferSize is expressed in bytes; the CDP traceConfig field is in
-// kilobytes, so upstream's 1200 * 1000 bytes lands on 1200 KB.
-const BUFFER_SIZE_IN_KB: f64 = 1200.0;
+// Puppeteer passes bufferSize straight to traceBufferSizeInKb, so upstream's
+// 1200 * 1000 is 1,200,000 KB.
+const BUFFER_SIZE_IN_KB: f64 = 1_200_000.0;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]

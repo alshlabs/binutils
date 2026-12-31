@@ -469,6 +469,13 @@ impl ToolContext {
 
     let mut listed = Vec::new();
     for page in pages {
+      let Ok(Some(url)) = page.url().await else {
+        continue;
+      };
+      if !is_allowed_url(&url) {
+        continue;
+      }
+
       let id = match known
         .iter()
         .find(|(target_id, _)| target_id == page.target_id())
@@ -851,8 +858,8 @@ fn exception_location(
   details: &chromiumoxide::cdp::js_protocol::runtime::ExceptionDetails
 ) -> Option<String> {
   let url = details.url.clone().unwrap_or_default();
-  let line = details.line_number + 1;
-  let column = details.column_number + 1;
+  let line = details.line_number.saturating_add(1);
+  let column = details.column_number.saturating_add(1);
 
   if url.is_empty() && line <= 1 && column <= 1 {
     return None;
@@ -1097,8 +1104,30 @@ fn console_frame(frame: &CallFrame) -> ConsoleFrame {
   ConsoleFrame {
     function_name: frame.function_name.clone(),
     url: frame.url.clone(),
-    line_number: frame.line_number,
-    column_number: frame.column_number,
+    line_number: frame.line_number.saturating_add(1),
+    column_number: frame.column_number.saturating_add(1),
+  }
+}
+
+// Chrome's internal, DevTools and extension pages are hidden from listings, except
+// the new tab and inspect pages.
+fn is_allowed_url(url: &str) -> bool {
+  let url = url.to_ascii_lowercase();
+  let Some((scheme, rest)) = url.split_once(':') else {
+    return false;
+  };
+
+  match scheme {
+    "chrome" => {
+      let host = rest
+        .trim_start_matches("//")
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+      matches!(host, "newtab" | "new-tab-page" | "inspect")
+    }
+    "chrome-untrusted" | "chrome-extension" | "devtools" => false,
+    _ => true,
   }
 }
 
@@ -1120,4 +1149,48 @@ fn format_remote_object(object: &RemoteObject) -> String {
     .description
     .clone()
     .unwrap_or_else(|| format!("JSHandle@{}", object.r#type.as_ref()))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+  use chromiumoxide::cdp::js_protocol::runtime::CallFrame;
+  use serde_json::json;
+
+  use super::console_frame;
+  use super::is_allowed_url;
+
+  #[test]
+  fn console_frames_report_one_based_positions() {
+    let frame: CallFrame = serde_json::from_value(json!({
+      "functionName": "f",
+      "scriptId": "1",
+      "url": "https://example.com/app.js",
+      "lineNumber": 4,
+      "columnNumber": 9
+    }))
+    .unwrap();
+
+    let frame = console_frame(&frame);
+
+    assert_eq!((frame.line_number, frame.column_number), (5, 10));
+  }
+
+  #[test]
+  fn internal_pages_are_hidden_except_the_new_tab_and_inspect() {
+    assert!(is_allowed_url("https://example.com/"));
+    assert!(is_allowed_url("about:blank"));
+    assert!(is_allowed_url("chrome://newtab/"));
+    assert!(is_allowed_url("chrome://new-tab-page/"));
+    assert!(is_allowed_url("chrome://inspect/#devices"));
+
+    assert!(!is_allowed_url("chrome://new-tab-page-third-party/"));
+    assert!(!is_allowed_url("chrome://settings/"));
+    assert!(!is_allowed_url("chrome-untrusted://terminal/"));
+    assert!(!is_allowed_url("chrome-extension://abcdef/popup.html"));
+    assert!(!is_allowed_url(
+      "devtools://devtools/bundled/inspector.html"
+    ));
+    assert!(!is_allowed_url(""));
+  }
 }

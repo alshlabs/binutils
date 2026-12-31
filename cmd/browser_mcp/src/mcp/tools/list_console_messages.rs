@@ -118,10 +118,6 @@ pub struct ListConsoleMessagesRequest {
     description = "Set to true to include the stack trace for each message when available. Increases the response size."
   )]
   pub include_stack_traces: Option<bool>,
-  #[schemars(
-    description = "Filter messages to only return messages of the specified service worker."
-  )]
-  pub service_worker_id: Option<String>,
 }
 
 const DEFAULT_PAGE_SIZE: i64 = 20;
@@ -135,16 +131,9 @@ pub async fn list_console_messages(
     types,
     include_preserved_messages,
     include_stack_traces,
-    service_worker_id,
   }): Parameters<ListConsoleMessagesRequest>,
 ) -> Result<CallToolResult, ErrorData> {
   let _ = tool_context.require_page(page_id).await?;
-
-  if let Some(service_worker_id) = service_worker_id {
-    return Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-      "## Console messages\n<no console messages found for service worker {service_worker_id}>"
-    ))]));
-  }
 
   let mut messages = tool_context
     .console_messages(page_id, include_preserved_messages.unwrap_or(false))

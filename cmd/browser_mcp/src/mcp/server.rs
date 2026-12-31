@@ -42,8 +42,6 @@ use crate::mcp::tools::handle_dialog::HandleDialogRequest;
 use crate::mcp::tools::handle_dialog::handle_dialog;
 use crate::mcp::tools::hover::HoverRequest;
 use crate::mcp::tools::hover::hover;
-use crate::mcp::tools::lighthouse_audit::LighthouseAuditRequest;
-use crate::mcp::tools::lighthouse_audit::lighthouse_audit;
 use crate::mcp::tools::list_console_messages::ListConsoleMessagesRequest;
 use crate::mcp::tools::list_console_messages::list_console_messages;
 use crate::mcp::tools::list_network_requests::ListNetworkRequestsRequest;
@@ -202,16 +200,6 @@ impl BrowserServer {
     Parameters(request): Parameters<HoverRequest>,
   ) -> Result<CallToolResult, ErrorData> {
     hover(self.tool_context.clone(), Parameters(request)).await
-  }
-
-  #[tool(
-    description = "Get Lighthouse score and reports for accessibility, SEO, best practices, and agentic browsing. This excludes performance. For performance audits, run performance_start_trace"
-  )]
-  async fn lighthouse_audit(
-    &self,
-    Parameters(request): Parameters<LighthouseAuditRequest>,
-  ) -> Result<CallToolResult, ErrorData> {
-    lighthouse_audit(self.tool_context.clone(), Parameters(request)).await
   }
 
   #[tool(description = "List all console messages for the target page since the last navigation.")]

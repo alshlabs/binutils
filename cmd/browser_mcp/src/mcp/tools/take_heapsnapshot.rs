@@ -1,10 +1,16 @@
+use std::future::Future;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chromiumoxide::Page;
+use chromiumoxide::cdp::js_protocol::heap_profiler::DisableParams;
 use chromiumoxide::cdp::js_protocol::heap_profiler::EventAddHeapSnapshotChunk;
 use chromiumoxide::cdp::js_protocol::heap_profiler::TakeHeapSnapshotParams;
+use chromiumoxide::error::CdpError;
+use futures_util::FutureExt as _;
+use futures_util::Stream;
 use futures_util::StreamExt as _;
 use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
@@ -46,46 +52,48 @@ pub async fn take_heapsnapshot(
 async fn capture(page: &Page) -> Result<String, ErrorData> {
   // takeHeapSnapshot reports completion only by resolving; the chunks arrive as
   // events while it is in flight, so the listener has to exist before the call.
-  let mut chunks = page
+  let chunks = page
     .event_listener::<EventAddHeapSnapshotChunk>()
     .await
     .map_err(internal)?;
 
-  let mut snapshot = Vec::new();
-
-  let collection = async {
-    loop {
-      {
-        // Draining is bounded by the command itself rather than by the stream
-        // ending, because the stream never ends and a chunk can still be in
-        // flight after the command resolves. The select is biased so that a
-        // ready command wins over a ready chunk, keeping the completion check
-        // ahead of the drain on every iteration.
-        let next = tokio::select! {
-          biased;
-          result = page.execute(TakeHeapSnapshotParams::default()) => return result.map(|_| ()).map_err(internal),
-          chunk = chunks.next() => chunk.map(|event| event.chunk.clone()),
-        };
-
-        match next {
-          Some(chunk) => snapshot.extend_from_slice(chunk.as_bytes()),
-          None => return Ok(()),
-        }
-      }
-    }
-  };
-
-  match tokio::time::timeout(HEAP_SNAPSHOT_TIMEOUT, collection).await {
-    Ok(outcome) => outcome?,
-    Err(_) => {
-      return Err(ErrorData::internal_error(
-        "Timed out capturing the heap snapshot.".to_owned(),
-        None,
-      ));
-    }
-  }
+  let command = page.execute(TakeHeapSnapshotParams::default());
+  let flush = page.execute(DisableParams::default());
+  let snapshot = tokio::time::timeout(
+    HEAP_SNAPSHOT_TIMEOUT,
+    collect_snapshot(command, flush, chunks),
+  )
+  .await
+  .map_err(|_| {
+    ErrorData::internal_error("Timed out capturing the heap snapshot.".to_owned(), None)
+  })?
+  .map_err(internal)?;
 
   String::from_utf8(snapshot).map_err(|error| ErrorData::internal_error(error.to_string(), None))
+}
+
+// chromiumoxide hands a command's response to its caller before the events that
+// arrived with it are delivered, so the chunks are only all queued once the reply
+// to HeapProfiler.disable has arrived.
+async fn collect_snapshot<T, U, Command, Flush, Chunks>(
+  command: Command,
+  flush: Flush,
+  mut chunks: Chunks,
+) -> Result<Vec<u8>, CdpError>
+where
+  Command: Future<Output = Result<T, CdpError>>,
+  Flush: Future<Output = Result<U, CdpError>>,
+  Chunks: Stream<Item = Arc<EventAddHeapSnapshotChunk>> + Unpin,
+{
+  command.await?;
+  flush.await?;
+
+  let mut snapshot = Vec::new();
+  while let Some(Some(event)) = chunks.next().now_or_never() {
+    snapshot.extend_from_slice(event.chunk.as_bytes());
+  }
+
+  Ok(snapshot)
 }
 
 fn with_heapsnapshot_extension(file_path: &str) -> PathBuf {
@@ -114,4 +122,55 @@ async fn save(
   tokio::fs::write(path, contents)
     .await
     .map_err(|error| ErrorData::internal_error(error.to_string(), None))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+  use std::future::ready;
+  use std::sync::Arc;
+
+  use chromiumoxide::cdp::js_protocol::heap_profiler::EventAddHeapSnapshotChunk;
+  use chromiumoxide::error::CdpError;
+  use futures_util::stream;
+
+  use super::collect_snapshot;
+
+  fn chunk(text: &str) -> Arc<EventAddHeapSnapshotChunk> {
+    Arc::new(EventAddHeapSnapshotChunk {
+      chunk: text.to_owned(),
+    })
+  }
+
+  #[tokio::test]
+  async fn chunks_queued_when_the_command_resolves_are_kept() {
+    let chunks = stream::iter([chunk("{\"snap"), chunk("shot\":{}}")]);
+
+    let snapshot = collect_snapshot(
+      ready(Ok::<(), CdpError>(())),
+      ready(Ok::<(), CdpError>(())),
+      chunks,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(snapshot, b"{\"snapshot\":{}}".to_vec());
+  }
+
+  #[tokio::test]
+  async fn chunks_sent_while_the_flush_runs_are_kept() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send(chunk("{}")).unwrap();
+    let chunks = stream::poll_fn(move |cx| rx.poll_recv(cx));
+    let flush = async move {
+      tx.send(chunk("!")).unwrap();
+      Ok::<(), CdpError>(())
+    };
+
+    let snapshot = collect_snapshot(ready(Ok::<(), CdpError>(())), flush, chunks)
+      .await
+      .unwrap();
+
+    assert_eq!(snapshot, b"{}!".to_vec());
+  }
 }

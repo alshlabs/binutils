@@ -7,7 +7,6 @@ use chromiumoxide::cdp::browser_protocol::dom::ResolveNodeParams;
 use chromiumoxide::cdp::browser_protocol::dom::ScrollIntoViewIfNeededParams;
 use chromiumoxide::cdp::js_protocol::runtime::CallArgument;
 use chromiumoxide::cdp::js_protocol::runtime::CallFunctionOnParams;
-use chromiumoxide::cdp::js_protocol::runtime::ExceptionDetails;
 use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
@@ -15,6 +14,7 @@ use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
+use crate::mcp::tools::common::exception_reason;
 use crate::mcp::tools::take_snapshot::accessibility_tree;
 use crate::mcp::tools::take_snapshot::assign_uids;
 use crate::mcp::tools::take_snapshot::format_tree;
@@ -313,15 +313,6 @@ async fn fill_object(
     Some(exception) => Err(exception_reason(exception)),
     None => Ok(()),
   }
-}
-
-fn exception_reason(exception: &ExceptionDetails) -> String {
-  exception
-    .exception
-    .as_ref()
-    .and_then(|object| object.description.as_ref())
-    .cloned()
-    .unwrap_or_else(|| exception.text.clone())
 }
 
 pub(crate) async fn snapshot(

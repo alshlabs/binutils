@@ -7,7 +7,6 @@ use chromiumoxide::cdp::browser_protocol::dom::ResolveNodeParams;
 use chromiumoxide::cdp::js_protocol::runtime::CallArgument;
 use chromiumoxide::cdp::js_protocol::runtime::CallFunctionOnParams;
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
-use chromiumoxide::cdp::js_protocol::runtime::ExceptionDetails;
 use chromiumoxide::cdp::js_protocol::runtime::RemoteObject;
 use chromiumoxide::cdp::js_protocol::runtime::RemoteObjectId;
 use rmcp::ErrorData;
@@ -17,6 +16,7 @@ use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
+use crate::mcp::tools::common::exception_reason;
 use crate::mcp::tools::handle_dialog::DialogResponse;
 use crate::mcp::tools::handle_dialog::DialogWatcher;
 
@@ -252,15 +252,6 @@ fn serialize_result(result: &RemoteObject) -> String {
       None => "undefined".to_owned(),
     },
   }
-}
-
-fn exception_reason(exception: &ExceptionDetails) -> String {
-  exception
-    .exception
-    .as_ref()
-    .and_then(|object| object.description.as_ref())
-    .cloned()
-    .unwrap_or_else(|| exception.text.clone())
 }
 
 fn with_json_extension(file_path: &str) -> PathBuf {
