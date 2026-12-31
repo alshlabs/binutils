@@ -3,6 +3,20 @@
 version = 4
 
 [[package]]
+name = "acp-subagent-mcp"
+version = "0.0.0-local"
+dependencies = [
+ "anyhow",
+ "clap",
+ "platform-rpc",
+ "platform-self-update",
+ "platform-subagent-mcp",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1942,9 +1956,9 @@ dependencies = [
  "anyhow",
  "clap",
  "dunce",
- "nix",
  "platform-rpc",
  "platform-self-update",
+ "platform-subagent-mcp",
  "serde",
  "serde_json",
  "tempfile",
@@ -2010,6 +2024,19 @@ dependencies = [
  "clap",
  "self_update",
  "semver",
+ "tempfile",
+]
+
+[[package]]
+name = "platform-subagent-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dunce",
+ "nix",
+ "platform-rpc",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

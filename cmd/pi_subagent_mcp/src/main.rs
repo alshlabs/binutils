@@ -29,66 +29,65 @@
 //! is still running after a grace period.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
-use std::fs::TryLockError;
 use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Read;
-use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Child;
-use std::process::ChildStdin;
 use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
-use std::sync::mpsc;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::thread;
-use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use anyhow::Context;
 use clap::Parser;
 use platform_rpc as rpc;
 use platform_self_update::SelfUpdateCommand;
+use platform_subagent_mcp as subagent_mcp;
+use platform_subagent_mcp::Call;
+use platform_subagent_mcp::Descriptions;
+use platform_subagent_mcp::LoopEnd;
+use platform_subagent_mcp::Process;
+use platform_subagent_mcp::RunExecution;
+use platform_subagent_mcp::RunFailure;
+use platform_subagent_mcp::RunInput;
+use platform_subagent_mcp::SessionLock;
+use platform_subagent_mcp::Step;
+use platform_subagent_mcp::Subagent;
+use platform_subagent_mcp::WorkerInput;
+use platform_subagent_mcp::check_fixed;
+use platform_subagent_mcp::collect_output;
+use platform_subagent_mcp::create_session_dir;
+use platform_subagent_mcp::lock_session;
+use platform_subagent_mcp::read_session_meta;
+use platform_subagent_mcp::remove_session_dir;
+use platform_subagent_mcp::resolve_cwd;
+use platform_subagent_mcp::short_text;
+use platform_subagent_mcp::stop_child;
+use platform_subagent_mcp::tool_error;
+use platform_subagent_mcp::tool_text;
+use platform_subagent_mcp::valid_session_id;
+use platform_subagent_mcp::write_session_meta;
 use serde::Deserialize;
 use serde::Serialize;
-use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
 const DEFAULT_MODEL: &str = "prospecta/deepseek-flash";
-const SERVER_NAME: &str = "pi";
-const SERVER_VERSION: &str = "1.0.0";
-const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
-const SUPPORTED_PROTOCOL_VERSIONS: [&str; 5] = [
-  LATEST_PROTOCOL_VERSION,
-  "2025-06-18",
-  "2025-03-26",
-  "2024-11-05",
-  "2024-10-07",
-];
 const PROMPT_ID: &str = "prompt";
-const HEARTBEAT: Duration = Duration::from_secs(10);
 const LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
-const STOP_GRACE: Duration = Duration::from_secs(3);
-const STDERR_MAX_BYTES: usize = 32_768;
-const STDERR_MAX_CHARS: usize = 4_000;
-const SHORT_MAX_CHARS: usize = 200;
 const SESSIONS_LIST_LIMIT: usize = 20;
-const META_FILE: &str = "meta.json";
-const LOCK_FILE: &str = "lock";
 const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 const RUN_DESCRIPTION: &str = "Delegate a task to the pi coding agent and return its final answer. pi cannot see this conversation: a new session needs a self-contained prompt with file paths, constraints and the expected output. Pass session_id to follow up in the same session with its context kept. Use one session per task. Parallel sessions share the filesystem, so give parallel writers separate git worktrees through cwd.";
@@ -115,22 +114,55 @@ fn main() -> anyhow::Result<()> {
     Some(model) => model.to_string_lossy().into_owned(),
     None => DEFAULT_MODEL.to_owned(),
   };
-  let log_dir = match std::env::var_os("PI_RUN_DIR").filter(|dir| !dir.is_empty()) {
-    Some(dir) => PathBuf::from(dir),
-    None => std::env::home_dir()
-      .context("find the home folder")?
-      .join(".cache")
-      .join("pi-run"),
-  };
-  let log_dir = absolute_run_dir(&log_dir)?;
-  let sessions_dir = log_dir.join("sessions");
-  let mut server = Server {
+  let run_dir = subagent_mcp::run_dir("PI_RUN_DIR", "pi-run")?;
+  let pi = Pi {
     model,
-    log_dir,
-    sessions_dir,
-    pi: sibling_pi()?,
+    sessions_dir: run_dir.join("sessions"),
+    program: sibling_pi()?,
   };
-  run_server(&mut server, io::stdin(), &mut io::stdout().lock())
+  subagent_mcp::serve(&pi, &run_dir, io::stdin(), &mut io::stdout().lock())
+}
+
+#[derive(Clone)]
+struct Pi {
+  model: String,
+  sessions_dir: PathBuf,
+  program: PathBuf,
+}
+
+impl Subagent for Pi {
+  const NAME: &'static str = "pi";
+  const THINKING_LEVELS: &'static [&'static str] = &THINKING_LEVELS;
+
+  fn descriptions(&self) -> Descriptions {
+    Descriptions {
+      run: RUN_DESCRIPTION.to_owned(),
+      list_models: LIST_MODELS_DESCRIPTION.to_owned(),
+      list_sessions: LIST_SESSIONS_DESCRIPTION.to_owned(),
+      read_only: "Only let pi read and search files (default false). Fixed when the session is created".to_owned(),
+      model: format!("pi model, as provider/id (default {}); see list_models. Fixed when the session is created", self.model),
+      thinking: "Thinking level; see list_models for what each model supports, as pi uses the nearest supported level. Defaults to pi's setting, or in a continued session to the level it last used".to_owned(),
+    }
+  }
+
+  fn run(
+    &self,
+    call: &Call,
+    input: RunInput,
+  ) -> RunExecution {
+    execute_run(call, self, &input)
+  }
+
+  fn list_models(
+    &self,
+    call: &Call,
+  ) -> Value {
+    list_models_worker(&call.inputs, &self.program, &self.model)
+  }
+
+  fn list_sessions(&self) -> Value {
+    list_sessions_worker(&self.sessions_dir)
+  }
 }
 
 fn sibling_pi() -> anyhow::Result<PathBuf> {
@@ -156,42 +188,6 @@ fn find_pi(dir: &Path) -> anyhow::Result<PathBuf> {
   )
 }
 
-fn absolute_run_dir(log_dir: &Path) -> anyhow::Result<PathBuf> {
-  std::path::absolute(log_dir).with_context(|| format!("resolve PI_RUN_DIR {}", log_dir.display()))
-}
-
-struct Pending {
-  id: Value,
-  progress_token: Option<Value>,
-  progress: u64,
-  started: Instant,
-  cancel: Sender<WorkerInput>,
-}
-
-enum MainEvent {
-  Message(Value),
-  Eof,
-  ReadError(String),
-  Progress { key: String, message: String },
-  Done { key: String, result: Value },
-}
-
-enum WorkerInput {
-  Event(Value),
-  StdoutEof,
-  Cancel,
-}
-
-#[derive(Default)]
-struct RunInput {
-  prompt: String,
-  cwd: Option<String>,
-  read_only: Option<bool>,
-  model: Option<String>,
-  thinking: Option<String>,
-  session_id: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SessionMeta {
   cwd: String,
@@ -204,723 +200,21 @@ struct SessionSetup {
   id: String,
   dir: PathBuf,
   meta: SessionMeta,
-  lock: File,
+  lock: SessionLock,
   created: bool,
 }
 
-struct RunExecution {
-  result: Result<String, RunFailure>,
-  session_id: Option<String>,
-  session_dir: Option<PathBuf>,
-}
-
-struct RunRequest {
-  input: RunInput,
-  log: PathBuf,
-  pi: PathBuf,
-  sessions_dir: PathBuf,
-  default_model: String,
-  progress_enabled: bool,
-}
-
-enum ToolCall {
-  Run(RunInput),
-  ListModels,
-}
-
-enum RunFailure {
-  Aborted,
-  Message(String),
-}
-
-enum LoopEnd {
-  Canceled,
-  Exited(ExitStatus),
-  Failed(String),
-}
-
-struct Server {
-  model: String,
-  log_dir: PathBuf,
-  sessions_dir: PathBuf,
-  pi: PathBuf,
-}
-
-fn run_server(
-  server: &mut Server,
-  input: impl Read + Send + 'static,
-  out: &mut impl Write,
-) -> anyhow::Result<()> {
-  let (events_tx, events_rx) = mpsc::channel::<MainEvent>();
-  let reader_tx = events_tx.clone();
-  let reader = thread::spawn(move || read_client(input, &reader_tx));
-  let mut pending: HashMap<String, Pending> = HashMap::new();
-  let mut workers: Vec<JoinHandle<()>> = Vec::new();
-  let mut stdin_open = true;
-  let mut read_error: Option<String> = None;
-  let mut result = Ok(());
-  while stdin_open {
-    let event = match events_rx.recv() {
-      Ok(event) => event,
-      Err(error) => {
-        result = Err(error).context("receive server events");
-        break;
-      }
-    };
-    let step = match event {
-      MainEvent::Message(message) => {
-        server.handle_message(&message, out, &mut pending, &mut workers, &events_tx)
-      }
-      MainEvent::Eof => {
-        stdin_open = false;
-        cancel_all(&mut pending);
-        Ok(())
-      }
-      MainEvent::ReadError(error) => {
-        stdin_open = false;
-        read_error = Some(error);
-        cancel_all(&mut pending);
-        Ok(())
-      }
-      MainEvent::Progress { key, message } => send_progress(&key, &message, &mut pending, out),
-      MainEvent::Done { key, result } => {
-        if let Some(request) = pending.remove(&key) {
-          rpc::write(out, &rpc::response(&request.id, &result)).context("send the tool result")
-        } else {
-          Ok(())
-        }
-      }
-    };
-    if let Err(error) = step {
-      cancel_all(&mut pending);
-      result = Err(error);
-      break;
-    }
-  }
-  if !stdin_open {
-    match reader.join() {
-      Ok(()) => {}
-      Err(_) => {
-        if result.is_ok() {
-          result = Err(anyhow::anyhow!("client reader thread failed"));
-        }
-      }
-    }
-  }
-  let mut worker_failure = None;
-  for worker in workers {
-    if worker.join().is_err() && worker_failure.is_none() {
-      worker_failure = Some(anyhow::anyhow!("worker thread failed"));
-    }
-  }
-  if result.is_ok() {
-    if let Some(error) = read_error {
-      result = Err(anyhow::anyhow!("read from the client: {error}"));
-    } else if let Some(error) = worker_failure {
-      result = Err(error);
-    }
-  }
-  result
-}
-
-impl Server {
-  fn handle_message(
-    &mut self,
-    message: &Value,
-    out: &mut impl Write,
-    pending: &mut HashMap<String, Pending>,
-    workers: &mut Vec<JoinHandle<()>>,
-    events: &Sender<MainEvent>,
-  ) -> anyhow::Result<()> {
-    let Some(object) = message.as_object() else {
-      return Ok(());
-    };
-    let Some(method) = object.get("method").and_then(Value::as_str) else {
-      return Ok(());
-    };
-    let id = object.get("id").cloned();
-    match method {
-      "initialize" => {
-        if let Some(id) = id {
-          match initialize_result(object.get("params")) {
-            Ok(result) => rpc::write(out, &rpc::response(&id, &result))?,
-            Err(error) => rpc::write(out, &rpc::error(&id, rpc::INTERNAL_ERROR, &error))?,
-          }
-        }
-      }
-      "ping" => {
-        if let Some(id) = id {
-          rpc::write(out, &rpc::response(&id, &json!({})))?;
-        }
-      }
-      "tools/list" => {
-        if let Some(id) = id {
-          rpc::write(out, &rpc::response(&id, &tools_list(&self.model)))?;
-        }
-      }
-      "tools/call" => {
-        if let Some(id) = id {
-          self.handle_tools_call(id, object.get("params"), out, pending, workers, events)?;
-        }
-      }
-      "notifications/cancelled" => {
-        if let Some(request_id) = object
-          .get("params")
-          .and_then(|params| params.get("requestId"))
-        {
-          let key = id_key(request_id);
-          if let Some(request) = pending.remove(&key)
-            && let Err(error) = request.cancel.send(WorkerInput::Cancel)
-          {
-            eprintln!("pi_subagent_mcp: cancel worker: {error}");
-          }
-        }
-      }
-      "notifications/initialized" => {}
-      _ => {
-        if let Some(id) = id {
-          rpc::write(
-            out,
-            &rpc::error(&id, rpc::METHOD_NOT_FOUND, "Method not found"),
-          )?;
-        }
-      }
-    }
-    Ok(())
-  }
-
-  fn parse_tool_call(
-    &self,
-    id: &Value,
-    params: Option<&Value>,
-    out: &mut impl Write,
-  ) -> anyhow::Result<Option<(ToolCall, Option<Value>)>> {
-    let Some(params) = params.and_then(Value::as_object) else {
-      rpc::write(
-        out,
-        &rpc::error(id, rpc::INTERNAL_ERROR, "Invalid tools/call request"),
-      )?;
-      return Ok(None);
-    };
-    let Some(name) = params.get("name").and_then(Value::as_str) else {
-      rpc::write(
-        out,
-        &rpc::error(id, rpc::INTERNAL_ERROR, "Invalid tools/call request"),
-      )?;
-      return Ok(None);
-    };
-    let empty = Map::new();
-    let arguments = match params.get("arguments") {
-      None => &empty,
-      Some(Value::Object(arguments)) => arguments,
-      Some(_) => {
-        rpc::write(
-          out,
-          &rpc::error(id, rpc::INTERNAL_ERROR, "Invalid tools/call request"),
-        )?;
-        return Ok(None);
-      }
-    };
-    let call = match name {
-      "run" => match validate_run(arguments) {
-        Ok(input) => ToolCall::Run(input),
-        Err(error) => {
-          let text = format!(
-            "MCP error {}: Input validation error: Invalid arguments for tool run: {error}",
-            rpc::INVALID_PARAMS
-          );
-          rpc::write(out, &rpc::response(id, &tool_error(&text)))?;
-          return Ok(None);
-        }
-      },
-      "list_models" => ToolCall::ListModels,
-      "list_sessions" => {
-        let result = list_sessions_worker(&self.sessions_dir);
-        rpc::write(out, &rpc::response(id, &result))?;
-        return Ok(None);
-      }
-      other => {
-        let text = format!("MCP error {}: Tool {other} not found", rpc::INVALID_PARAMS);
-        rpc::write(out, &rpc::response(id, &tool_error(&text)))?;
-        return Ok(None);
-      }
-    };
-    let progress_token = params
-      .get("_meta")
-      .and_then(Value::as_object)
-      .and_then(|meta| meta.get("progressToken"))
-      .cloned();
-    Ok(Some((call, progress_token)))
-  }
-
-  fn handle_tools_call(
-    &self,
-    id: Value,
-    params: Option<&Value>,
-    out: &mut impl Write,
-    pending: &mut HashMap<String, Pending>,
-    workers: &mut Vec<JoinHandle<()>>,
-    events: &Sender<MainEvent>,
-  ) -> anyhow::Result<()> {
-    let Some((call, progress_token)) = self.parse_tool_call(&id, params, out)? else {
-      return Ok(());
-    };
-    let key = id_key(&id);
-    let progress_enabled = progress_token.is_some();
-    let (cancel_tx, cancel_rx) = mpsc::channel::<WorkerInput>();
-    pending.insert(
-      key.clone(),
-      Pending {
-        id,
-        progress_token,
-        progress: 0,
-        started: Instant::now(),
-        cancel: cancel_tx.clone(),
-      },
-    );
-    let worker_events = events.clone();
-    let worker_key = key.clone();
-    let handle = match call {
-      ToolCall::Run(input) => match prepare_log(&self.log_dir) {
-        Ok(log) => {
-          let stdout_tx = cancel_tx.clone();
-          let pi = self.pi.clone();
-          let sessions_dir = self.sessions_dir.clone();
-          let default_model = self.model.clone();
-          thread::spawn(move || {
-            let request = RunRequest {
-              input,
-              log,
-              pi,
-              sessions_dir,
-              default_model,
-              progress_enabled,
-            };
-            let result =
-              run_tool_worker(&cancel_rx, stdout_tx, &worker_events, request, &worker_key);
-            if let Err(error) = worker_events.send(MainEvent::Done {
-              key: worker_key,
-              result,
-            }) {
-              eprintln!("pi_subagent_mcp: deliver run result: {error}");
-            }
-          })
-        }
-        Err(error) => {
-          if let Some(request) = pending.remove(&key) {
-            rpc::write(
-              out,
-              &rpc::response(&request.id, &tool_error(&format!("{error:#}"))),
-            )?;
-          }
-          return Ok(());
-        }
-      },
-      ToolCall::ListModels => {
-        let model = self.model.clone();
-        let pi = self.pi.clone();
-        thread::spawn(move || {
-          let result = list_models_worker(&cancel_rx, &pi, &model);
-          if let Err(error) = worker_events.send(MainEvent::Done {
-            key: worker_key,
-            result,
-          }) {
-            eprintln!("pi_subagent_mcp: deliver list_models result: {error}");
-          }
-        })
-      }
-    };
-    workers.push(handle);
-    Ok(())
-  }
-}
-
-fn read_client(
-  input: impl Read,
-  events: &Sender<MainEvent>,
-) {
-  let mut reader = BufReader::new(input);
-  let mut buf = Vec::new();
-  loop {
-    match rpc::read_line(&mut reader, &mut buf) {
-      Ok(Some(line)) => {
-        if line.is_empty() {
-          continue;
-        }
-        match rpc::parse(line) {
-          Ok(message) => {
-            if events.send(MainEvent::Message(message)).is_err() {
-              return;
-            }
-          }
-          Err(error) => eprintln!("pi_subagent_mcp: ignore an unreadable client message: {error}"),
-        }
-      }
-      Ok(None) => {
-        if events.send(MainEvent::Eof).is_err() {
-          return;
-        }
-        return;
-      }
-      Err(error) => {
-        if events
-          .send(MainEvent::ReadError(error.to_string()))
-          .is_err()
-        {
-          return;
-        }
-        return;
-      }
-    }
-  }
-}
-
-fn send_progress(
-  key: &str,
-  message: &str,
-  pending: &mut HashMap<String, Pending>,
-  out: &mut impl Write,
-) -> anyhow::Result<()> {
-  let Some(request) = pending.get_mut(key) else {
-    return Ok(());
-  };
-  let Some(token) = request.progress_token.clone() else {
-    return Ok(());
-  };
-  let progress = match request.progress.checked_add(1) {
-    Some(progress) => {
-      request.progress = progress;
-      progress
-    }
-    None => request.progress,
-  };
-  let millis = request.started.elapsed().as_millis();
-  let secs = millis.saturating_add(500) / 1_000;
-  let text = format!("[{secs}s] {message}");
-  rpc::write(
-    out,
-    &rpc::notification(
-      "notifications/progress",
-      &json!({"progressToken": token, "progress": progress, "message": text}),
-    ),
-  )
-  .context("send a progress notification")
-}
-
-fn cancel_all(pending: &mut HashMap<String, Pending>) {
-  for (_, request) in pending.drain() {
-    if let Err(error) = request.cancel.send(WorkerInput::Cancel) {
-      eprintln!("pi_subagent_mcp: cancel worker: {error}");
-    }
-  }
-}
-
-fn initialize_result(params: Option<&Value>) -> Result<Value, String> {
-  let Some(params) = params.and_then(Value::as_object) else {
-    return Err("Invalid initialize request".to_owned());
-  };
-  let Some(protocol) = params.get("protocolVersion").and_then(Value::as_str) else {
-    return Err("Invalid initialize request".to_owned());
-  };
-  if !params.get("capabilities").is_some_and(Value::is_object) {
-    return Err("Invalid initialize request".to_owned());
-  }
-  if !params.get("clientInfo").is_some_and(Value::is_object) {
-    return Err("Invalid initialize request".to_owned());
-  }
-  let version = if SUPPORTED_PROTOCOL_VERSIONS.contains(&protocol) {
-    protocol
-  } else {
-    LATEST_PROTOCOL_VERSION
-  };
-  Ok(json!({
-    "protocolVersion": version,
-    "capabilities": {"tools": {"listChanged": true}},
-    "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-  }))
-}
-
-fn tools_list(model: &str) -> Value {
-  json!({
-    "tools": [
-      {
-        "name": "run",
-        "title": "Run pi",
-        "description": RUN_DESCRIPTION,
-        "inputSchema": {
-          "$schema": "http://json-schema.org/draft-07/schema#",
-          "type": "object",
-          "properties": {
-            "prompt": {
-              "type": "string",
-              "minLength": 1,
-              "description": "Self-contained task for pi",
-            },
-            "session_id": {
-              "description": "Session ID to continue; omit to start a new session",
-              "type": "string",
-              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-            },
-            "cwd": {
-              "description": "Absolute working directory; defaults to the project. Fixed when the session is created",
-              "type": "string",
-            },
-            "read_only": {
-              "description": "Only let pi read and search files (default false). Fixed when the session is created",
-              "type": "boolean",
-            },
-            "model": {
-              "description": format!("pi model, as provider/id (default {model}); see list_models. Fixed when the session is created"),
-              "type": "string",
-              "pattern": "^[^-\\s]\\S*$",
-            },
-            "thinking": {
-              "description": "Thinking level; see list_models for what each model supports, as pi uses the nearest supported level. Defaults to pi's setting, or in a continued session to the level it last used",
-              "type": "string",
-              "enum": THINKING_LEVELS,
-            },
-          },
-          "required": ["prompt"],
-        },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": true,
-          "openWorldHint": true,
-        },
-        "execution": {"taskSupport": "forbidden"},
-      },
-      {
-        "name": "list_models",
-        "title": "List pi models",
-        "description": LIST_MODELS_DESCRIPTION,
-        "inputSchema": {"type": "object", "properties": {}},
-        "annotations": {"readOnlyHint": true},
-        "execution": {"taskSupport": "forbidden"},
-      },
-      {
-        "name": "list_sessions",
-        "title": "List pi sessions",
-        "description": LIST_SESSIONS_DESCRIPTION,
-        "inputSchema": {"type": "object", "properties": {}},
-        "annotations": {"readOnlyHint": true},
-        "execution": {"taskSupport": "forbidden"},
-      },
-    ],
-  })
-}
-
-fn validate_run(arguments: &Map<String, Value>) -> Result<RunInput, String> {
-  let mut errors = Vec::new();
-  let prompt = match arguments.get("prompt") {
-    None => {
-      errors.push("Invalid input: expected string, received undefined at prompt".to_owned());
-      None
-    }
-    Some(Value::String(prompt)) if prompt.is_empty() => {
-      errors.push("Too small: expected string to have >=1 characters at prompt".to_owned());
-      None
-    }
-    Some(Value::String(prompt)) => Some(prompt.clone()),
-    Some(value) => {
-      errors.push(format!(
-        "Invalid input: expected string, received {} at prompt",
-        json_type(value)
-      ));
-      None
-    }
-  };
-  let session_id = match arguments.get("session_id") {
-    None => None,
-    Some(Value::String(id)) if valid_session_id(id) => Some(id.clone()),
-    Some(Value::String(_)) => {
-      errors.push(
-        "invalid session_id: use letters, numbers, '.', '_' or '-', starting and ending with a letter or number"
-          .to_owned(),
-      );
-      None
-    }
-    Some(value) => {
-      errors.push(format!(
-        "Invalid input: expected string, received {} at session_id",
-        json_type(value)
-      ));
-      None
-    }
-  };
-  let cwd = match arguments.get("cwd") {
-    None => None,
-    Some(Value::String(cwd)) => Some(cwd.clone()),
-    Some(value) => {
-      errors.push(format!(
-        "Invalid input: expected string, received {} at cwd",
-        json_type(value)
-      ));
-      None
-    }
-  };
-  let read_only = match arguments.get("read_only") {
-    None => None,
-    Some(Value::Bool(read_only)) => Some(*read_only),
-    Some(value) => {
-      errors.push(format!(
-        "Invalid input: expected boolean, received {} at read_only",
-        json_type(value)
-      ));
-      None
-    }
-  };
-  let model = match arguments.get("model") {
-    None => None,
-    Some(Value::String(model)) if valid_model(model) => Some(model.clone()),
-    Some(Value::String(_)) => {
-      errors.push("must be a model ID, not a flag at model".to_owned());
-      None
-    }
-    Some(value) => {
-      errors.push(format!(
-        "Invalid input: expected string, received {} at model",
-        json_type(value)
-      ));
-      None
-    }
-  };
-  let thinking = validate_thinking(arguments.get("thinking")).unwrap_or_else(|error| {
-    errors.push(error);
-    None
-  });
-  if !errors.is_empty() {
-    return Err(errors.join("\n"));
-  }
-  let prompt = prompt.ok_or_else(|| "Invalid arguments for tool run".to_owned())?;
-  Ok(RunInput {
-    prompt,
-    cwd,
-    read_only,
-    model,
-    thinking,
-    session_id,
-  })
-}
-
-fn validate_thinking(value: Option<&Value>) -> Result<Option<String>, String> {
-  match value {
-    None => Ok(None),
-    Some(Value::String(level)) if THINKING_LEVELS.contains(&level.as_str()) => {
-      Ok(Some(level.clone()))
-    }
-    Some(Value::String(_)) => Err(format!(
-      "must be one of {} at thinking",
-      THINKING_LEVELS.join(", ")
-    )),
-    Some(value) => Err(format!(
-      "Invalid input: expected string, received {} at thinking",
-      json_type(value)
-    )),
-  }
-}
-
-fn valid_model(model: &str) -> bool {
-  let mut chars = model.chars();
-  let Some(first) = chars.next() else {
-    return false;
-  };
-  !first.is_whitespace() && first != '-' && chars.all(|c| !c.is_whitespace())
-}
-
-fn json_type(value: &Value) -> &'static str {
-  match value {
-    Value::Null => "null",
-    Value::Bool(_) => "boolean",
-    Value::Number(_) => "number",
-    Value::String(_) => "string",
-    Value::Array(_) => "array",
-    Value::Object(_) => "object",
-  }
-}
-
-fn id_key(id: &Value) -> String {
-  match id {
-    Value::String(id) => format!("s:{id}"),
-    Value::Number(id) => format!("n:{id}"),
-    other => format!("j:{other}"),
-  }
-}
-
-fn run_tool_worker(
-  rx: &Receiver<WorkerInput>,
-  stdout_tx: Sender<WorkerInput>,
-  events: &Sender<MainEvent>,
-  request: RunRequest,
-  key: &str,
-) -> Value {
-  let log = request.log.clone();
-  let execution = execute_run(rx, stdout_tx, events, key, request, &log);
-  let result = execution.result;
-  let session_id = execution.session_id;
-  let resumable = session_id.as_deref().zip(execution.session_dir.as_deref());
-  match result {
-    Ok(text) => {
-      if let Err(error) = append_log(&log, &format!("=== RESULT ===\n{text}")) {
-        return tool_error(&format!("{error:#}"));
-      }
-      if let Some((id, dir)) = resumable
-        && let Err(error) = touch_last_used(dir, id)
-      {
-        eprintln!("pi_subagent_mcp: update last-used time for {id}: {error:#}");
-      }
-      let text = if text.is_empty() {
-        "(pi returned an empty answer)"
-      } else {
-        text.as_str()
-      };
-      let mut blocks = vec![json!({"type": "text", "text": text})];
-      if let Some(id) = session_id {
-        blocks.push(json!({"type": "text", "text": format!("session_id: {id}")}));
-      }
-      json!({"content": blocks})
-    }
-    Err(RunFailure::Aborted) => {
-      if let Err(error) = append_log(&log, "The operation was aborted") {
-        eprintln!("pi_subagent_mcp: log an aborted run: {error:#}");
-      }
-      let mut text = format!("The operation was aborted\nLog: {}", log.display());
-      if let Some((id, _)) = resumable {
-        text = format!("{text}\nsession_id: {id}");
-      }
-      tool_error(&text)
-    }
-    Err(RunFailure::Message(message)) => {
-      if let Err(error) = append_log(&log, &message) {
-        return tool_error(&format!("{error:#}"));
-      }
-      let mut text = format!("{message}\nLog: {}", log.display());
-      if let Some((id, _)) = resumable {
-        text = format!("{text}\nsession_id: {id}");
-      }
-      tool_error(&text)
-    }
-  }
-}
-
 fn execute_run(
-  rx: &Receiver<WorkerInput>,
-  stdout_tx: Sender<WorkerInput>,
-  events: &Sender<MainEvent>,
-  key: &str,
-  request: RunRequest,
-  log: &Path,
+  call: &Call,
+  pi: &Pi,
+  input: &RunInput,
 ) -> RunExecution {
-  let setup = match prepare_session(
-    &request.input,
-    &request.sessions_dir,
-    &request.default_model,
-  ) {
+  let setup = match prepare_session(input, &pi.sessions_dir, &pi.model) {
     Ok(setup) => setup,
     Err(error) => {
       return RunExecution {
         result: Err(RunFailure::Message(error)),
         session_id: None,
-        session_dir: None,
       };
     }
   };
@@ -931,84 +225,61 @@ fn execute_run(
     lock,
     created,
   } = setup;
-  let prompt = request.input.prompt;
-  let thinking = request.input.thinking;
-  let cwd = PathBuf::from(&meta.cwd);
-  let mut child = match spawn_pi(&request.pi, &cwd, &meta, thinking.as_deref(), &id, &dir) {
-    Ok(child) => child,
-    Err(failure) => {
-      drop(lock);
-      return finalize_session(Err(failure), id, dir, created);
-    }
-  };
-  let (Some(stdin), Some(stdout), Some(stderr)) =
-    (child.stdin.take(), child.stdout.take(), child.stderr.take())
-  else {
-    stop_child(&mut child);
-    drop(lock);
-    return finalize_session(
-      Err(RunFailure::Message(
-        "pi started without piped stdio".to_owned(),
-      )),
-      id,
-      dir,
-      created,
-    );
-  };
-  let stdout_handle = spawn_stdout_reader(stdout, stdout_tx);
-  let stderr_handle = thread::spawn(move || read_stderr_tail(stderr));
-  let (commands, outbox) = mpsc::channel();
-  let commands_handle = thread::spawn(move || write_commands(stdin, &outbox));
-  let prompt = json!({"id": PROMPT_ID, "type": "prompt", "message": prompt});
-  let commands = commands.send(prompt).is_ok().then_some(commands);
-  let started = Instant::now();
-  let mut last = None;
-  let drive = Drive {
-    child: &mut child,
-    commands,
-    rx,
-    events,
-    key,
-    log,
-    progress_enabled: request.progress_enabled,
-    started,
-  };
-  // Something pi started can keep its pipes open, so a stopped pi's readers aren't joined
-  let result = match drive_pi(drive, &mut last) {
-    LoopEnd::Canceled => Err(RunFailure::Aborted),
-    LoopEnd::Failed(message) => Err(RunFailure::Message(message)),
-    LoopEnd::Exited(status) => {
-      let joined = join_pipe(stdout_handle, "read pi's stdout")
-        .and_then(|()| join_pipe(commands_handle, "write to pi"));
-      match joined {
-        Ok(()) => {
-          let stderr = String::from_utf8_lossy(&collect_output(stderr_handle)).into_owned();
-          let stderr = if created {
-            strip_new_session_warning(&stderr, &id)
-          } else {
-            stderr
-          };
-          finish_run(
-            status,
-            last.as_ref(),
-            &limit_tail(&stderr, STDERR_MAX_CHARS),
-          )
-        }
-        Err(failure) => Err(failure),
-      }
-    }
-  };
+  let args = pi_args(&id, &dir, &meta, input.thinking.as_deref());
+  let mut command = Command::new(&pi.program);
+  command.args(args).current_dir(&meta.cwd);
+  let result = run_pi(call, &mut command, &input.prompt, created.then_some(&id));
   drop(lock);
-  finalize_session(result, id, dir, created)
+  finalize_session(result, id, &dir, created)
+}
+
+/// `new_session` is the id of a session that pi creates, which it warns about.
+fn run_pi(
+  call: &Call,
+  command: &mut Command,
+  prompt: &str,
+  new_session: Option<&String>,
+) -> Result<String, RunFailure> {
+  let mut process = Process::spawn(command, call)?;
+  let prompt = json!({"id": PROMPT_ID, "type": "prompt", "message": prompt});
+  if let Some(commands) = &process.commands
+    && let Err(error) = commands.send(prompt)
+  {
+    eprintln!("pi_subagent_mcp: send the prompt to pi: {error}");
+  }
+  let mut last = None;
+  let mut accepted = false;
+  let end = subagent_mcp::drive(call, &mut process.child, |event| {
+    converse(event, &mut process.commands, &mut accepted, &mut last);
+    note_event(event, &mut last).map_or(Step::Quiet, Step::Note)
+  });
+  match end {
+    LoopEnd::Exited(status) => {
+      let stderr = process.finish()?;
+      let stderr = match new_session {
+        Some(id) => strip_new_session_warning(&stderr, id),
+        None => stderr,
+      };
+      finish_run(status, last.as_ref(), &stderr)
+    }
+    LoopEnd::Canceled | LoopEnd::Done => {
+      stop_child(&mut process.child);
+      Err(RunFailure::Aborted)
+    }
+    LoopEnd::Failed(message) => {
+      stop_child(&mut process.child);
+      Err(RunFailure::Message(message))
+    }
+  }
 }
 
 fn finalize_session(
   result: Result<String, RunFailure>,
   id: String,
-  dir: PathBuf,
+  dir: &Path,
   created: bool,
 ) -> RunExecution {
-  let saved = match saved_conversation(&dir, &id) {
+  let saved = match saved_conversation(dir, &id) {
     Ok(saved) => Some(saved),
     Err(error) => {
       eprintln!("pi_subagent_mcp: check session {id}: {error:#}");
@@ -1016,29 +287,22 @@ fn finalize_session(
     }
   };
   if created && saved == Some(false) {
-    remove_session_dir(&dir);
+    remove_session_dir(dir);
   }
-  if saved == Some(true) {
-    RunExecution {
-      result,
-      session_id: Some(id),
-      session_dir: Some(dir),
-    }
-  } else {
-    RunExecution {
+  if saved != Some(true) {
+    return RunExecution {
       result,
       session_id: None,
-      session_dir: None,
-    }
+    };
   }
-}
-
-fn remove_session_dir(dir: &Path) {
-  if let Err(error) = fs::remove_dir_all(dir) {
-    eprintln!(
-      "pi_subagent_mcp: remove session folder {}: {error}",
-      dir.display()
-    );
+  if result.is_ok()
+    && let Err(error) = touch_last_used(dir, &id)
+  {
+    eprintln!("pi_subagent_mcp: update last-used time for {id}: {error:#}");
+  }
+  RunExecution {
+    result,
+    session_id: Some(id),
   }
 }
 
@@ -1058,129 +322,11 @@ fn strip_new_session_warning(
   kept.join("\n")
 }
 
-fn join_pipe(
-  handle: JoinHandle<io::Result<()>>,
-  action: &str,
-) -> Result<(), RunFailure> {
-  match handle.join() {
-    Ok(Ok(())) => Ok(()),
-    Ok(Err(error)) => Err(RunFailure::Message(format!("{action}: {error}"))),
-    Err(_) => Err(RunFailure::Message(format!("{action}: thread failed"))),
-  }
-}
-
-/// Writes commands to pi until their sender is dropped, then closes its stdin, on which pi
-/// exits. A pi that has exited already says why in its status and stderr.
-fn write_commands(
-  mut stdin: ChildStdin,
-  commands: &Receiver<Value>,
-) -> io::Result<()> {
-  for command in commands {
-    match rpc::write(&mut stdin, &command) {
-      Ok(()) => {}
-      Err(error) if error.kind() == io::ErrorKind::BrokenPipe => break,
-      Err(error) => return Err(error),
-    }
-  }
-  Ok(())
-}
-
-fn resolve_cwd(cwd: Option<String>) -> Result<PathBuf, RunFailure> {
-  let raw = if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
-    PathBuf::from(cwd)
-  } else if let Some(dir) = std::env::var_os("CLAUDE_PROJECT_DIR").filter(|dir| !dir.is_empty()) {
-    PathBuf::from(dir)
-  } else {
-    std::env::current_dir()
-      .map_err(|error| RunFailure::Message(format!("get current directory: {error}")))?
-  };
-  normalize_cwd(&raw).map_err(RunFailure::Message)
-}
-
-fn normalize_cwd(raw: &Path) -> Result<PathBuf, String> {
-  let absolute =
-    std::path::absolute(raw).map_err(|error| format!("resolve cwd {}: {error}", raw.display()))?;
-  Ok(dunce::canonicalize(&absolute).unwrap_or(absolute))
-}
-
 fn session_dir(
   sessions_dir: &Path,
   id: &str,
 ) -> PathBuf {
   sessions_dir.join(id)
-}
-
-fn session_meta_path(dir: &Path) -> PathBuf {
-  dir.join(META_FILE)
-}
-
-fn session_lock_path(dir: &Path) -> PathBuf {
-  dir.join(LOCK_FILE)
-}
-
-fn valid_session_id(id: &str) -> bool {
-  let ends = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
-  id.len() <= 128
-    && ends(id.chars().next())
-    && ends(id.chars().last())
-    && id
-      .chars()
-      .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    && !id.contains("..")
-}
-
-fn read_session_meta(dir: &Path) -> anyhow::Result<SessionMeta> {
-  let path = session_meta_path(dir);
-  let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-  serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
-}
-
-fn write_session_meta(
-  dir: &Path,
-  meta: &SessionMeta,
-) -> anyhow::Result<()> {
-  let path = session_meta_path(dir);
-  let mut options = OpenOptions::new();
-  options.create(true).truncate(true).write(true);
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::OpenOptionsExt;
-    options.mode(0o600);
-  }
-  let mut file = options
-    .open(&path)
-    .with_context(|| format!("open {}", path.display()))?;
-  let text = serde_json::to_vec(meta).context("encode session metadata")?;
-  file
-    .write_all(&text)
-    .with_context(|| format!("write {}", path.display()))?;
-  file
-    .sync_all()
-    .with_context(|| format!("flush {}", path.display()))
-}
-
-fn create_session_dir(sessions_dir: &Path) -> anyhow::Result<(String, PathBuf)> {
-  create_private_dir(sessions_dir)?;
-  let mut builder = tempfile::Builder::new();
-  builder.prefix("session-").rand_bytes(12);
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::PermissionsExt;
-    builder.permissions(fs::Permissions::from_mode(0o700));
-  }
-  let temp = builder
-    .tempdir_in(sessions_dir)
-    .with_context(|| format!("create a session folder in {}", sessions_dir.display()))?;
-  let dir = temp.keep();
-  let id = dir
-    .file_name()
-    .and_then(|name| name.to_str())
-    .map(str::to_owned)
-    .ok_or_else(|| anyhow::anyhow!("session folder has no UTF-8 name"))?;
-  if !valid_session_id(&id) {
-    anyhow::bail!("created session folder has an invalid id: {id}");
-  }
-  Ok((id, dir))
 }
 
 fn find_session_file(
@@ -1291,19 +437,13 @@ fn prepare_session(
   };
   let (id, dir) =
     create_session_dir(sessions_dir).map_err(|error| format!("create session: {error:#}"))?;
-  let lock_path = session_lock_path(&dir);
-  let lock = match open_lock(&lock_path) {
+  let lock = match lock_session(&dir, &id) {
     Ok(lock) => lock,
     Err(error) => {
       remove_session_dir(&dir);
-      return Err(format!("create session lock: {error:#}"));
+      return Err(error);
     }
   };
-  if let Err(error) = try_lock_session(&lock, &id) {
-    drop(lock);
-    remove_session_dir(&dir);
-    return Err(error);
-  }
   if let Err(error) = write_session_meta(&dir, &meta) {
     drop(lock);
     remove_session_dir(&dir);
@@ -1333,7 +473,8 @@ fn resume_session(
   if !dir.is_dir() {
     return Err(format!("session {id} not found"));
   }
-  let meta = read_session_meta(&dir).map_err(|error| format!("session {id}: {error:#}"))?;
+  let meta: SessionMeta =
+    read_session_meta(&dir).map_err(|error| format!("session {id}: {error:#}"))?;
   let Some(path) =
     find_session_file(&dir, id).map_err(|error| format!("session {id}: {error:#}"))?
   else {
@@ -1350,36 +491,8 @@ fn resume_session(
       meta.cwd
     ));
   }
-  if let Some(cwd) = input.cwd.as_deref().filter(|cwd| !cwd.is_empty()) {
-    let wanted = normalize_cwd(Path::new(cwd))
-      .map(|path| path.to_string_lossy().into_owned())
-      .map_err(|error| format!("session {id}: {error}"))?;
-    if wanted != meta.cwd {
-      return Err(format!(
-        "cwd does not match session {id}: stored {}, given {wanted}",
-        meta.cwd
-      ));
-    }
-  }
-  if let Some(read_only) = input.read_only
-    && read_only != meta.read_only
-  {
-    return Err(format!(
-      "read_only does not match session {id}: stored {}, given {read_only}",
-      meta.read_only
-    ));
-  }
-  if let Some(model) = input.model.as_deref()
-    && model != meta.model
-  {
-    return Err(format!(
-      "model does not match session {id}: stored {}, given {model}",
-      meta.model
-    ));
-  }
-  let lock_path = session_lock_path(&dir);
-  let lock = open_lock(&lock_path).map_err(|error| format!("{error:#}"))?;
-  try_lock_session(&lock, id)?;
+  check_fixed(id, input, &meta.cwd, meta.read_only, Some(&meta.model))?;
+  let lock = lock_session(&dir, id)?;
   Ok(SessionSetup {
     id: id.to_owned(),
     dir,
@@ -1387,30 +500,6 @@ fn resume_session(
     lock,
     created: false,
   })
-}
-
-fn try_lock_session(
-  lock: &File,
-  id: &str,
-) -> Result<(), String> {
-  match lock.try_lock() {
-    Ok(()) => Ok(()),
-    Err(TryLockError::WouldBlock) => Err(format!("session {id} is busy")),
-    Err(TryLockError::Error(error)) => Err(format!("lock session {id}: {error}")),
-  }
-}
-
-fn open_lock(path: &Path) -> anyhow::Result<File> {
-  let mut options = OpenOptions::new();
-  options.create(true).read(true).write(true);
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::OpenOptionsExt;
-    options.mode(0o600);
-  }
-  options
-    .open(path)
-    .with_context(|| format!("open {}", path.display()))
 }
 
 fn pi_args(
@@ -1440,175 +529,6 @@ fn pi_args(
     ]);
   }
   args
-}
-
-fn spawn_pi(
-  pi: &Path,
-  cwd: &Path,
-  meta: &SessionMeta,
-  thinking: Option<&str>,
-  id: &str,
-  session_dir: &Path,
-) -> Result<Child, RunFailure> {
-  let mut command = Command::new(pi);
-  command.args(pi_args(id, session_dir, meta, thinking));
-  command
-    .current_dir(cwd)
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-  command
-    .spawn()
-    .map_err(|error| RunFailure::Message(format!("start pi in {}: {error}", cwd.display())))
-}
-
-fn spawn_stdout_reader(
-  stdout: impl Read + Send + 'static,
-  stdout_tx: Sender<WorkerInput>,
-) -> JoinHandle<io::Result<()>> {
-  thread::spawn(move || -> io::Result<()> {
-    let mut reader = BufReader::new(stdout);
-    let mut buf = Vec::new();
-    let result = loop {
-      match rpc::read_line(&mut reader, &mut buf) {
-        Ok(Some(line)) => {
-          if line.is_empty() {
-            continue;
-          }
-          let event = match rpc::parse(line) {
-            Ok(event) => event,
-            Err(error) => {
-              eprintln!("pi_subagent_mcp: ignore an unreadable line from pi: {error}");
-              continue;
-            }
-          };
-          if stdout_tx.send(WorkerInput::Event(event)).is_err() {
-            break Err(io::Error::new(io::ErrorKind::BrokenPipe, "worker stopped"));
-          }
-        }
-        Ok(None) => break Ok(()),
-        Err(error) => break Err(error),
-      }
-    };
-    let sent = stdout_tx
-      .send(WorkerInput::StdoutEof)
-      .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "worker stopped"));
-    result.and(sent)
-  })
-}
-
-struct Drive<'a> {
-  child: &'a mut Child,
-  /// Dropped once pi has nothing left to do, which closes its stdin.
-  commands: Option<Sender<Value>>,
-  rx: &'a Receiver<WorkerInput>,
-  events: &'a Sender<MainEvent>,
-  key: &'a str,
-  log: &'a Path,
-  progress_enabled: bool,
-  started: Instant,
-}
-
-fn drive_pi(
-  drive: Drive,
-  last: &mut Option<Value>,
-) -> LoopEnd {
-  let Drive {
-    child,
-    mut commands,
-    rx,
-    events,
-    key,
-    log,
-    progress_enabled,
-    started,
-  } = drive;
-  let mut accepted = false;
-  let mut deadline = if progress_enabled {
-    started.checked_add(HEARTBEAT)
-  } else {
-    None
-  };
-  let mut current = "starting".to_owned();
-  let mut status = None;
-  let mut stdout_closed = false;
-  loop {
-    if progress_enabled && deadline.is_some_and(|at| Instant::now() >= at) {
-      if events
-        .send(MainEvent::Progress {
-          key: key.to_owned(),
-          message: current.clone(),
-        })
-        .is_err()
-      {
-        stop_child(child);
-        return LoopEnd::Canceled;
-      }
-      deadline = deadline.and_then(|at| at.checked_add(HEARTBEAT));
-    }
-    if status.is_none() {
-      match child.try_wait() {
-        Ok(Some(exit)) => status = Some(exit),
-        Ok(None) => {}
-        Err(error) => {
-          stop_child(child);
-          return LoopEnd::Failed(format!("wait for pi: {error}"));
-        }
-      }
-    }
-    if stdout_closed && let Some(exit) = status {
-      return LoopEnd::Exited(exit);
-    }
-    let timeout = loop_timeout(progress_enabled, deadline, stdout_closed);
-    let input = match timeout {
-      Some(timeout) => match rx.recv_timeout(timeout) {
-        Ok(input) => Some(input),
-        Err(RecvTimeoutError::Timeout) => None,
-        Err(RecvTimeoutError::Disconnected) => {
-          stop_child(child);
-          return LoopEnd::Canceled;
-        }
-      },
-      None => {
-        if let Ok(input) = rx.recv() {
-          Some(input)
-        } else {
-          stop_child(child);
-          return LoopEnd::Canceled;
-        }
-      }
-    };
-    let Some(input) = input else {
-      continue;
-    };
-    match input {
-      WorkerInput::Event(event) => {
-        converse(&event, &mut commands, &mut accepted, last);
-        if let Some(message) = note_event(&event, last) {
-          if let Err(error) = append_log(log, &message) {
-            stop_child(child);
-            return LoopEnd::Failed(format!("{error:#}"));
-          }
-          current = message;
-          if events
-            .send(MainEvent::Progress {
-              key: key.to_owned(),
-              message: current.clone(),
-            })
-            .is_err()
-          {
-            stop_child(child);
-            return LoopEnd::Canceled;
-          }
-        }
-      }
-      WorkerInput::StdoutEof => stdout_closed = true,
-      WorkerInput::Cancel => {
-        stop_child(child);
-        return LoopEnd::Canceled;
-      }
-    }
-  }
 }
 
 /// Pi's side of the RPC protocol that needs a reaction: ends the conversation once the prompt
@@ -1648,23 +568,6 @@ fn converse(
       }
     }
     _ => {}
-  }
-}
-
-fn loop_timeout(
-  progress_enabled: bool,
-  deadline: Option<Instant>,
-  stdout_closed: bool,
-) -> Option<Duration> {
-  let heartbeat = if progress_enabled {
-    deadline.map(|at| at.saturating_duration_since(Instant::now()))
-  } else {
-    None
-  };
-  if stdout_closed {
-    Some(heartbeat.map_or(POLL, |wait| wait.min(POLL)))
-  } else {
-    heartbeat
   }
 }
 
@@ -1748,19 +651,6 @@ fn short_value(value: &Value) -> String {
   }
 }
 
-fn short_text(text: &str) -> String {
-  let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-  if collapsed.chars().count() > SHORT_MAX_CHARS {
-    let prefix: String = collapsed
-      .chars()
-      .take(SHORT_MAX_CHARS.saturating_sub(3))
-      .collect();
-    format!("{prefix}...")
-  } else {
-    collapsed
-  }
-}
-
 fn text_of(message: &Value) -> String {
   let mut text = String::new();
   let Some(content) = message.get("content").and_then(Value::as_array) else {
@@ -1816,37 +706,6 @@ fn finish_run(
     "no response".to_owned()
   };
   Err(RunFailure::Message(format!("pi failed ({reason}): {why}")))
-}
-
-fn read_stderr_tail(mut stderr: impl Read) -> io::Result<Vec<u8>> {
-  let mut tail = Vec::new();
-  let mut chunk = [0u8; 8_192];
-  loop {
-    let read = stderr.read(&mut chunk)?;
-    if read == 0 {
-      break;
-    }
-    if let Some(part) = chunk.get(..read) {
-      tail.extend_from_slice(part);
-    }
-    if tail.len() > STDERR_MAX_BYTES {
-      let excess = tail.len() - STDERR_MAX_BYTES;
-      tail.drain(..excess);
-    }
-  }
-  Ok(tail)
-}
-
-fn limit_tail(
-  text: &str,
-  limit: usize,
-) -> String {
-  let count = text.chars().count();
-  if count > limit {
-    text.chars().skip(count - limit).collect()
-  } else {
-    text.to_owned()
-  }
 }
 
 fn list_models_worker(
@@ -2007,120 +866,6 @@ fn read_all(mut reader: impl Read) -> io::Result<Vec<u8>> {
   Ok(bytes)
 }
 
-fn collect_output(handle: JoinHandle<io::Result<Vec<u8>>>) -> Vec<u8> {
-  match handle.join() {
-    Ok(Ok(bytes)) => bytes,
-    Ok(Err(error)) => {
-      eprintln!("pi_subagent_mcp: read pi output: {error}");
-      Vec::new()
-    }
-    Err(_) => {
-      eprintln!("pi_subagent_mcp: pi output reader failed");
-      Vec::new()
-    }
-  }
-}
-
-/// Asks pi to stop, so it can stop the commands it runs, then kills it.
-fn stop_child(child: &mut Child) {
-  // Never signal a pid that has been reaped: it may belong to another process
-  if let Ok(Some(_)) = child.try_wait() {
-    return;
-  }
-  if let Err(error) = terminate(child) {
-    eprintln!("pi_subagent_mcp: stop pi: {error:#}");
-  }
-  let started = Instant::now();
-  while started.elapsed() < STOP_GRACE {
-    if let Ok(Some(_)) = child.try_wait() {
-      return;
-    }
-    thread::sleep(POLL);
-  }
-  if let Err(error) = child.kill().and_then(|()| child.wait().map(drop)) {
-    eprintln!("pi_subagent_mcp: kill pi: {error}");
-  }
-}
-
-#[cfg(unix)]
-fn terminate(child: &Child) -> anyhow::Result<()> {
-  let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id())?);
-  nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).context("send SIGTERM")
-}
-
-/// Windows has no SIGTERM, and the `pi` wrapper runs pi as a child there, so end the tree.
-#[cfg(windows)]
-fn terminate(child: &Child) -> anyhow::Result<()> {
-  let output = Command::new("taskkill")
-    .args(["/T", "/F", "/PID", &child.id().to_string()])
-    .output()
-    .context("run taskkill")?;
-  if !output.status.success() {
-    anyhow::bail!("taskkill exited with {}", output.status);
-  }
-  Ok(())
-}
-
-fn prepare_log(log_dir: &Path) -> anyhow::Result<PathBuf> {
-  create_private_dir(log_dir)?;
-  let millis = SystemTime::now()
-    .duration_since(UNIX_EPOCH)
-    .context("read the system clock")?
-    .as_millis();
-  Ok(log_dir.join(format!("mcp-{millis}-{}.log", std::process::id())))
-}
-
-#[cfg(unix)]
-fn create_private_dir(dir: &Path) -> anyhow::Result<()> {
-  use std::os::unix::fs::DirBuilderExt;
-
-  let mut builder = std::fs::DirBuilder::new();
-  builder.recursive(true).mode(0o700);
-  builder
-    .create(dir)
-    .with_context(|| format!("create {}", dir.display()))
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> anyhow::Result<()> {
-  std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))
-}
-
-fn append_log(
-  path: &Path,
-  message: &str,
-) -> anyhow::Result<()> {
-  let now = SystemTime::now()
-    .duration_since(UNIX_EPOCH)
-    .context("read the system clock")?;
-  let line = format!("{} {message}\n", clock_hms(now));
-  let mut options = OpenOptions::new();
-  options.create(true).append(true);
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::OpenOptionsExt;
-    options.mode(0o600);
-  }
-  let mut file = options
-    .open(path)
-    .with_context(|| format!("open {}", path.display()))?;
-  file
-    .write_all(line.as_bytes())
-    .with_context(|| format!("write {}", path.display()))?;
-  file
-    .flush()
-    .with_context(|| format!("flush {}", path.display()))
-}
-
-fn clock_hms(since_epoch: Duration) -> String {
-  let seconds = since_epoch.as_secs();
-  let day = seconds % 86_400;
-  let hours = day / 3_600;
-  let minutes = (day % 3_600) / 60;
-  let seconds = day % 60;
-  format!("{hours:02}:{minutes:02}:{seconds:02}Z")
-}
-
 fn touch_last_used(
   dir: &Path,
   id: &str,
@@ -2166,7 +911,7 @@ fn list_sessions_worker(sessions_dir: &Path) -> Value {
       continue;
     }
     let dir = entry.path();
-    let meta = match read_session_meta(&dir) {
+    let meta: SessionMeta = match read_session_meta(&dir) {
       Ok(meta) => meta,
       Err(error) => {
         eprintln!("pi_subagent_mcp: skip session {id}: {error:#}");
@@ -2238,137 +983,11 @@ fn list_sessions_worker(sessions_dir: &Path) -> Value {
   }
 }
 
-fn tool_text(text: &str) -> Value {
-  json!({"content": [{"type": "text", "text": text}]})
-}
-
-fn tool_error(text: &str) -> Value {
-  json!({"content": [{"type": "text", "text": text}], "isError": true})
-}
-
 #[cfg(test)]
 mod tests {
+  use std::sync::mpsc;
+
   use super::*;
-
-  #[test]
-  fn lists_the_tools_with_the_default_model() {
-    let tools = tools_list("p/m");
-    let list = tools
-      .get("tools")
-      .and_then(Value::as_array)
-      .into_iter()
-      .flatten()
-      .collect::<Vec<_>>();
-    assert_eq!(list.len(), 3);
-    assert_eq!(list[0].get("name").and_then(Value::as_str), Some("run"));
-    assert_eq!(
-      list[0].get("description").and_then(Value::as_str),
-      Some(RUN_DESCRIPTION)
-    );
-    assert!(
-      list[0]
-        .pointer("/inputSchema/properties/model/default")
-        .is_none()
-    );
-    assert!(
-      list[0]
-        .pointer("/inputSchema/properties/read_only/default")
-        .is_none()
-    );
-    assert!(
-      list[0]
-        .pointer("/inputSchema/properties/session_id")
-        .is_some()
-    );
-    assert_eq!(
-      list[1].get("name").and_then(Value::as_str),
-      Some("list_models")
-    );
-    assert_eq!(
-      list[1].get("description").and_then(Value::as_str),
-      Some(LIST_MODELS_DESCRIPTION)
-    );
-    assert_eq!(
-      list[2].get("name").and_then(Value::as_str),
-      Some("list_sessions")
-    );
-    assert_eq!(
-      list[2].get("description").and_then(Value::as_str),
-      Some(LIST_SESSIONS_DESCRIPTION)
-    );
-  }
-
-  #[test]
-  fn negotiates_protocol_versions_and_rejects_malformed_initialize() {
-    let supported = initialize_result(Some(&json!({
-      "protocolVersion": "2025-06-18",
-      "capabilities": {},
-      "clientInfo": {"name": "t", "version": "1"},
-    })))
-    .unwrap_or_default();
-    assert_eq!(
-      supported.get("protocolVersion").and_then(Value::as_str),
-      Some("2025-06-18")
-    );
-    assert_eq!(
-      supported
-        .pointer("/capabilities/tools/listChanged")
-        .and_then(Value::as_bool),
-      Some(true)
-    );
-    let unknown = initialize_result(Some(&json!({
-      "protocolVersion": "1999-01-01",
-      "capabilities": {},
-      "clientInfo": {"name": "t", "version": "1"},
-    })))
-    .unwrap_or_default();
-    assert_eq!(
-      unknown.get("protocolVersion").and_then(Value::as_str),
-      Some(LATEST_PROTOCOL_VERSION)
-    );
-    assert!(initialize_result(None).is_err());
-  }
-
-  #[test]
-  fn validates_run_arguments() -> anyhow::Result<()> {
-    let args = json!({"prompt": "task", "read_only": true, "model": "a/b", "thinking": "xhigh"});
-    let Some(arguments) = args.as_object() else {
-      anyhow::bail!("expected object");
-    };
-    let input = validate_run(arguments).map_err(anyhow::Error::msg)?;
-    assert_eq!(input.prompt, "task");
-    assert_eq!(input.read_only, Some(true));
-    assert_eq!(input.model.as_deref(), Some("a/b"));
-    assert_eq!(input.thinking.as_deref(), Some("xhigh"));
-
-    let args = json!({"prompt": ""});
-    let Some(arguments) = args.as_object() else {
-      anyhow::bail!("expected object");
-    };
-    assert_eq!(
-      validate_run(arguments).err().unwrap_or_default(),
-      "Too small: expected string to have >=1 characters at prompt"
-    );
-
-    let args = json!({"prompt": "task", "model": "--flag"});
-    let Some(arguments) = args.as_object() else {
-      anyhow::bail!("expected object");
-    };
-    assert_eq!(
-      validate_run(arguments).err().unwrap_or_default(),
-      "must be a model ID, not a flag at model"
-    );
-
-    let args = json!({"prompt": "task", "thinking": "huge"});
-    let Some(arguments) = args.as_object() else {
-      anyhow::bail!("expected object");
-    };
-    assert_eq!(
-      validate_run(arguments).err().unwrap_or_default(),
-      "must be one of off, minimal, low, medium, high, xhigh, max at thinking"
-    );
-    Ok(())
-  }
 
   #[test]
   fn lists_models_with_the_thinking_levels_each_supports() {
@@ -2415,13 +1034,9 @@ mod tests {
   }
 
   #[test]
-  fn joins_text_blocks_and_truncates_progress() {
+  fn joins_text_blocks() {
     let message = json!({"content": [{"type": "text", "text": "a"}, {"type": "image", "data": "x"}, {"type": "text", "text": "b"}]});
     assert_eq!(text_of(&message), "a\nb");
-    let long = "x".repeat(201);
-    let short = short_text(&long);
-    assert_eq!(short.chars().count(), 200);
-    assert!(short.ends_with("..."));
   }
 
   #[test]
@@ -2488,27 +1103,6 @@ mod tests {
   #[cfg(windows)]
   fn passing_status() -> anyhow::Result<ExitStatus> {
     Ok(Command::new("cmd").args(["/C", "exit 0"]).status()?)
-  }
-
-  #[test]
-  fn formats_the_log_clock() {
-    assert_eq!(clock_hms(Duration::from_secs(0)), "00:00:00Z");
-    assert_eq!(clock_hms(Duration::from_secs(3661)), "01:01:01Z");
-  }
-
-  #[test]
-  fn turns_a_relative_run_dir_into_an_absolute_one() -> anyhow::Result<()> {
-    let absolute = absolute_run_dir(Path::new("relative/run"))?;
-    assert!(absolute.is_absolute(), "{}", absolute.display());
-    assert!(absolute.ends_with("relative/run"), "{}", absolute.display());
-    Ok(())
-  }
-
-  #[test]
-  fn an_empty_cwd_is_the_default() {
-    let default = resolve_cwd(None).ok();
-    assert!(default.is_some());
-    assert_eq!(resolve_cwd(Some(String::new())).ok(), default);
   }
 
   /// Writes an executable script. `install` does the writing: a process another test starts
@@ -2648,7 +1242,7 @@ cat > rest
       read_only: false,
       label: label.to_owned(),
     };
-    std::fs::write(dir.join(META_FILE), serde_json::to_vec(&meta)?)?;
+    std::fs::write(dir.join("meta.json"), serde_json::to_vec(&meta)?)?;
     let jsonl = dir.join(format!("2026-12-29T00-00-00-000Z_{id}.jsonl"));
     std::fs::write(
       &jsonl,
@@ -2659,27 +1253,6 @@ cat > rest
       ),
     )?;
     Ok(dir)
-  }
-
-  #[test]
-  fn validates_session_ids_and_rejects_traversal() {
-    assert!(valid_session_id("a"));
-    assert!(valid_session_id("a.b_c-1"));
-    assert!(valid_session_id(&"a".repeat(128)));
-    for bad in [
-      "",
-      "-a",
-      "a-",
-      ".a",
-      "a/b",
-      "a\\b",
-      "../a",
-      "a..b",
-      "a b",
-      &"a".repeat(129),
-    ] {
-      assert!(!valid_session_id(bad), "{bad}");
-    }
   }
 
   #[test]
@@ -2736,7 +1309,7 @@ cat > rest
     std::fs::create_dir_all(&cwd)?;
     let cwd_text = cwd.to_string_lossy().into_owned();
     let dir = session_dir_with_jsonl(&sessions, "s1", &cwd_text, "first")?;
-    let meta = read_session_meta(&dir)?;
+    let meta: SessionMeta = read_session_meta(&dir)?;
     let missing = prepare_session(
       &RunInput {
         prompt: "x".to_owned(),
@@ -2750,7 +1323,7 @@ cat > rest
 
     let empty_dir = sessions.join("empty");
     std::fs::create_dir_all(&empty_dir)?;
-    std::fs::write(empty_dir.join(META_FILE), serde_json::to_vec(&meta)?)?;
+    std::fs::write(empty_dir.join("meta.json"), serde_json::to_vec(&meta)?)?;
     let empty = prepare_session(
       &RunInput {
         prompt: "x".to_owned(),
@@ -2856,7 +1429,7 @@ cat > rest
     let sessions = root.path().join("sessions");
     let dir_a = session_dir_with_jsonl(&sessions, "a", "/tmp", "a")?;
     session_dir_with_jsonl(&sessions, "b", "/tmp", "b")?;
-    let meta = read_session_meta(&dir_a)?;
+    let meta: SessionMeta = read_session_meta(&dir_a)?;
     let input_a = RunInput {
       prompt: "x".to_owned(),
       session_id: Some("a".to_owned()),
@@ -2899,7 +1472,7 @@ cat > rest
       .set_modified(new_time)?;
     let corrupt = sessions.join("corrupt");
     std::fs::create_dir_all(&corrupt)?;
-    std::fs::write(corrupt.join(META_FILE), "{bad")?;
+    std::fs::write(corrupt.join("meta.json"), "{bad")?;
     let result = list_sessions_worker(&sessions);
     let text = result
       .pointer("/content/0/text")
@@ -2923,15 +1496,16 @@ cat > rest
     run_dir: &Path,
     talk: impl FnOnce(&mut dyn BufRead, io::PipeWriter) -> anyhow::Result<()>,
   ) -> anyhow::Result<()> {
-    let mut server = Server {
+    let pi = Pi {
       model: "p/m".to_owned(),
       sessions_dir: run_dir.join("sessions"),
-      log_dir: run_dir.to_owned(),
-      pi,
+      program: pi,
     };
+    let run_dir = run_dir.to_owned();
     let (server_in, client_out) = io::pipe()?;
     let (client_in, mut server_out) = io::pipe()?;
-    let handle = thread::spawn(move || run_server(&mut server, server_in, &mut server_out));
+    let handle =
+      thread::spawn(move || subagent_mcp::serve(&pi, &run_dir, server_in, &mut server_out));
     let mut reader = BufReader::new(client_in);
     talk(&mut reader, client_out)?;
     match handle.join() {
@@ -2982,24 +1556,10 @@ cat > rest
       );
     }
     drop(created);
-    let busy = format!("session {id} is busy");
-    let mut last = None;
-    // A process another test is starting can briefly inherit the lock file and keep it locked
-    for _ in 0..100 {
-      match prepare_session(&resume, &sessions, "default") {
-        Ok(resumed) => {
-          assert_eq!(resumed.id, id);
-          assert!(!resumed.created);
-          return Ok(());
-        }
-        Err(error) if error == busy => {
-          last = Some(error);
-          thread::sleep(Duration::from_millis(10));
-        }
-        Err(error) => anyhow::bail!("{error}"),
-      }
-    }
-    anyhow::bail!("lock did not release: {last:?}")
+    let resumed = prepare_session(&resume, &sessions, "default").map_err(anyhow::Error::msg)?;
+    assert_eq!(resumed.id, id);
+    assert!(!resumed.created);
+    Ok(())
   }
 
   #[cfg(unix)]

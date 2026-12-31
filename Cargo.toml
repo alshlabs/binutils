@@ -88,3 +88,4 @@ platform-npm = { path = "platform/npm" }
 platform-prompt = { path = "platform/prompt" }
 platform-rpc = { path = "platform/rpc" }
 platform-self-update = { path = "platform/self_update" }
+platform-subagent-mcp = { path = "platform/subagent_mcp" }

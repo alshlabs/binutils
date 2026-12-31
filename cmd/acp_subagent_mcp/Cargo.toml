@@ -1,0 +1,25 @@
+[package]
+name = "acp-subagent-mcp"
+description = "MCP server that delegates tasks to any ACP agent"
+version = "0.0.0-local"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+platform-rpc.workspace = true
+platform-self-update.workspace = true
+platform-subagent-mcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

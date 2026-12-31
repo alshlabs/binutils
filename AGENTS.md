@@ -74,6 +74,7 @@ Dependency versions and features, package metadata and lints are declared once i
 - `self_update`: replaces the running binary with `<bin>-<os>-<arch>.tar.gz` from the binary's newest `<bin>-v<version>` GitHub release.
 - `npm`: entry points of packages installed globally in that Node.js.
 - `exec`: process replacement.
+- `subagent_mcp`: MCP server that delegates tasks to an agent process, with its sessions and logs.
 
 ## Docs
 

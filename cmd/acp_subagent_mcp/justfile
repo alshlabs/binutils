@@ -1,0 +1,3 @@
+bin := "acp-subagent-mcp"
+
+import '../common.just'

@@ -57,6 +57,7 @@ Windows, multi-user and uninstall: [`.docs/install`](.docs/install/README.md).
 
 | Command | What it does | Docs |
 | --- | --- | --- |
+| `acp-subagent-mcp` | MCP server that delegates tasks to any ACP agent | [`cmd/acp_subagent_mcp`](cmd/acp_subagent_mcp/README.md) |
 | `browser-mcp` | MCP server that drives Chrome and Chromium browsers | [`cmd/browser_mcp`](cmd/browser_mcp/README.md) |
 | `cargo-xfmt` | Runs `cargo fmt` with unstable options on stable Rust | [`cmd/cargo_xfmt`](cmd/cargo_xfmt/README.md) |
 | `flatdir` | Moves every file in a folder tree to its top level | [`cmd/flatdir`](cmd/flatdir/README.md) |
