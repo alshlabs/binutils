@@ -1,6 +1,6 @@
 # Install
 
-Each binary has its own [releases](https://github.com/alshlabs/binutils/releases), tagged `<name>-v<version>`, and a `<name>-latest` release that always holds the newest one. The steps below install `dsh`, which has a folder of its own; for `claude`, replace `dsh` with `claude` in them. Every other tool is a single binary: extract it straight into `$HOME/.local/portobello`, and add that to your `PATH`.
+Each binary has its own [releases](https://github.com/alshlabs/binutils/releases), tagged `<name>-v<version>`, and a `<name>-latest` release that always holds the newest one. The steps below install `dsh`, which has a folder of its own; for `claude` or `pi`, replace `dsh` with that name in them. Every other tool is a single binary: extract it straight into `$HOME/.local/portobello`, and add that to your `PATH`.
 
 Releases are built for Linux (AMD64, ARM64), MacOS (Apple Silicon) and Windows (AMD64, ARM64).
 
@@ -28,9 +28,9 @@ export PATH="$HOME/.local/portobello/dsh/bin:$PATH"
 dsh web
 ```
 
-To update `dsh` or `claude`, run the same steps again. Every other binary updates itself with `<name> self-update`.
+To update `dsh`, `claude` or `pi`, run the same steps again. Every other binary updates itself with `<name> self-update`.
 
-The Linux binaries are static (musl), but the Node.js that `dsh` ships with and the Claude Code in `claude` are glibc builds, so they won't run on musl distributions such as Alpine.
+The Linux binaries are static (musl), but the Node.js that `dsh` ships with, the Claude Code in `claude` and the Pi in `pi` are glibc builds, so they won't run on musl distributions such as Alpine.
 
 ## Windows
 
@@ -112,5 +112,7 @@ Versions come from the release tags. The source says `0.0.0-local`, and the work
 The harness and Node.js versions that `dsh` ships are set in `cmd/dsh/harness_version` and `cmd/dsh/node_version`; pnpm is the latest at build time. Run `just update` in `cmd/dsh` to set them to the harness's `latest` version on npm and the newest Node.js LTS. `.github/workflows/update_dsh.yaml` does this every hour, pushes any change to `main` and starts the release. Changing either file releases a new `dsh`.
 
 The Claude Code version that `claude` ships is set by `cmd/claude/manifest.json`. Run `just update` in `cmd/claude` (needs `gpg`) to set it to the latest one; nothing does this automatically. Changing it releases a new `claude`.
+
+The Pi version that `pi` ships is set by `cmd/pi/pi_version`, with its checksums in `cmd/pi/SHA256SUMS`. Run `just update` in `cmd/pi` to set both to the latest release; nothing does this automatically. Changing them releases a new `pi`.
 
 Each command is a binary crate in `cmd/<name>`. Logic shared between commands (finding the bundled Node.js and its packages, self-updating, process exec) lives in library crates in `platform/<name>`. See `AGENTS.md` for the conventions.

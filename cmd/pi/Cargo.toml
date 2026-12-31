@@ -1,0 +1,24 @@
+[package]
+name = "pi"
+description = "Pi, started with its update check turned off"
+version = "0.0.0-local"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dunce.workspace = true
+platform-exec.workspace = true
+platform-rpc.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

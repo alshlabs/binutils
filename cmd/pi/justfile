@@ -1,0 +1,87 @@
+releases := "https://github.com/earendil-works/pi/releases"
+pi_version := trim(read("pi_version"))
+
+# Assemble bin/pi, lib/pi and lib/acp in target/out/pi, downloading Pi if it changed
+build target:
+  #!/usr/bin/env bash
+  set -euo pipefail
+
+  exe=""
+  case "{{target}}" in
+    x86_64-unknown-linux-*) archive=pi-linux-x64.tar.gz ;;
+    aarch64-unknown-linux-*) archive=pi-linux-arm64.tar.gz ;;
+    aarch64-apple-darwin) archive=pi-darwin-arm64.tar.gz ;;
+    x86_64-pc-windows-msvc) archive=pi-windows-x64.zip exe=.exe ;;
+    aarch64-pc-windows-msvc) archive=pi-windows-arm64.zip exe=.exe ;;
+    *) echo "pi: unsupported target {{target}}" >&2; exit 1 ;;
+  esac
+
+  expected="$(awk -v file="$archive" '$2 == file { print $1 }' SHA256SUMS)"
+  if [ -z "$expected" ]; then
+    echo "pi: no checksum for $archive in SHA256SUMS" >&2
+    exit 1
+  fi
+
+  mkdir -p ../../target/out/pi
+  out="$(cd ../../target/out && pwd)"
+  rm -rf "$out/pi/bin"
+  mkdir -p "$out/pi/bin"
+  cp "../../target/{{target}}/release/pi$exe" "$out/pi/bin/"
+
+  # Written last and kept outside the archived folder, so an interrupted or outdated download is redone
+  stamp="$out/.pi-upstream"
+  if [ ! -d "$out/pi/lib/pi" ] || [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$expected" ]; then
+    rm -rf "$stamp" "$out/pi/lib"
+    tmp="$(mktemp -d "$out/.pi-download.XXXXXX")"
+    trap 'rm -rf "$tmp"' EXIT
+
+    url="{{releases}}/download/v{{pi_version}}/$archive"
+    echo "Downloading $url" >&2
+    curl -fsSL -o "$tmp/$archive" "$url"
+    if command -v sha256sum >/dev/null; then sha256=(sha256sum); else sha256=(shasum -a 256); fi
+    actual="$("${sha256[@]}" < "$tmp/$archive" | awk '{ print $1 }')"
+    if [ "$actual" != "$expected" ]; then
+      echo "pi: checksum mismatch for $url: expected $expected, got $actual" >&2
+      exit 1
+    fi
+
+    mkdir -p "$out/pi/lib" "$tmp/pi"
+    if [ -n "$exe" ]; then
+      # Git Bash has no unzip and its tar can't read zip files, the one in Windows can.
+      # Only the zip files have no top-level pi folder.
+      "${SYSTEMROOT:?Windows targets must be built on Windows}/System32/tar.exe" -xf "$tmp/$archive" -C "$tmp/pi"
+    else
+      tar -xzf "$tmp/$archive" -C "$tmp"
+    fi
+    [ -f "$tmp/pi/pi$exe" ] || { echo "pi: no pi$exe in $archive" >&2; exit 1; }
+    mv "$tmp/pi" "$out/pi/lib/pi"
+    printf '%s' "$expected" > "$stamp"
+  fi
+
+  rm -rf "$out/pi/lib/acp"
+  cp -R src/cmd/acp/extension "$out/pi/lib/acp"
+
+# Show whether this command changed since its GitHub release
+update-check:
+  @"{{just_executable()}}" --justfile ../../justfile update-check pi
+
+# Set pi_version to the latest Pi, and SHA256SUMS to the checksums of its release
+update:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  latest="$(curl -fsSL -o /dev/null -w '%{url_effective}' "{{releases}}/latest")"
+  version="${latest##*/v}"
+  if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "pi: unexpected latest release '$latest'" >&2
+    exit 1
+  fi
+  sums="$(curl -fsSL "{{releases}}/download/v$version/SHA256SUMS")"
+  for archive in pi-linux-x64.tar.gz pi-linux-arm64.tar.gz pi-darwin-arm64.tar.gz pi-windows-x64.zip pi-windows-arm64.zip; do
+    if ! grep -qE "^[0-9a-f]{64}  $archive\$" <<< "$sums"; then
+      echo "pi: no checksum for $archive in the release of $version" >&2
+      exit 1
+    fi
+  done
+  echo "Pi {{pi_version}} -> $version"
+  echo "$sums" > SHA256SUMS
+  echo "$version" > pi_version

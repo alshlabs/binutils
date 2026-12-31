@@ -2,13 +2,13 @@
 
 Portable installs of AI coding tools, and small command line tools.
 
-- One native executable per tool, which updates itself (except `dsh` and `claude`).
+- One native executable per tool, which updates itself (except `dsh`, `claude` and `pi`).
 - Each harness ships with its own Node.js when it needs one, so `nvm`, `fnm` or a broken `corepack` can't take it away.
 - Everything lives in one folder. Delete it to uninstall.
 
 ## Install
 
-Each binary has its own [releases](https://github.com/alshlabs/binutils/releases), tagged `<name>-v<version>`, and a `<name>-latest` release that always holds the newest one. The steps below install `dsh`, which has a folder of its own; for `claude`, replace `dsh` with `claude` in them. Every other tool is a single binary: extract it straight into `$HOME/.local/portobello`.
+Each binary has its own [releases](https://github.com/alshlabs/binutils/releases), tagged `<name>-v<version>`, and a `<name>-latest` release that always holds the newest one. The steps below install `dsh`, which has a folder of its own; for `claude` or `pi`, replace `dsh` with that name in them. Every other tool is a single binary: extract it straight into `$HOME/.local/portobello`.
 
 _**MacOS Users**: MacOS uses ancient CLI utils. You need to manually update them to the modern GNU coreutils. Get modern ones via [brew](https://formulae.brew.sh/formula/coreutils) or use [uutils/coreutils](https://github.com/uutils/coreutils)._
 
@@ -39,7 +39,7 @@ dsh
 
 ## Update and Uninstall
 
-To update `dsh` or `claude`, and what they ship with, run the install steps again. Every other binary updates itself with `<name> self-update`; `self-update --check` only reports whether an update is available. If a package manager installed it, `self-update` prints the command to run instead.
+To update `dsh`, `claude` or `pi`, and what they ship with, run the install steps again. Every other binary updates itself with `<name> self-update`; `self-update --check` only reports whether an update is available. If a package manager installed it, `self-update` prints the command to run instead.
 
 To uninstall, delete `$HOME/.local/portobello`, and the links to it in `$HOME/.local/bin`.
 
@@ -51,6 +51,7 @@ Windows, multi-user and uninstall: [`.docs/install`](.docs/install/README.md).
 | ---------- | --------------------------------------------------------------------- | ------------------- | -------------------------------- |
 | `dsh`      | [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh)     | Node.js, npm, pnpm  | [`cmd/dsh`](cmd/dsh/README.md) |
 | `claude`   | [Claude Code](https://code.claude.com/docs)                            |                     | [`cmd/claude`](cmd/claude/README.md) |
+| `pi`       | [Pi](https://pi.dev)                                                   |                     | [`cmd/pi`](cmd/pi/README.md) |
 
 ## Tools
 
@@ -66,4 +67,4 @@ Windows, multi-user and uninstall: [`.docs/install`](.docs/install/README.md).
 | `sail-proxy-rs` | OpenAI Chat Completions proxy for Sail Research | [`cmd/sail_proxy_rs`](cmd/sail_proxy_rs/README.md) |
 | `vacpack` | Compresses and extracts `.tar.gz`, `.tar.xz` and `.zip` | [`cmd/vacpack`](cmd/vacpack/README.md) |
 
-`cargo-xfmt`, `procplot` and `sail-proxy-rs` are licensed under the GPL-3.0, each with a `LICENSE` in its folder. Everything else is MIT, except the tools that `dsh` and `claude` ship, which have their own licenses.
+`cargo-xfmt`, `procplot` and `sail-proxy-rs` are licensed under the GPL-3.0, each with a `LICENSE` in its folder. Everything else is MIT, except the tools that `dsh`, `claude` and `pi` ship, which have their own licenses.
