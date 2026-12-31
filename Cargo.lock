@@ -1997,6 +1997,7 @@ dependencies = [
  "clap",
  "self_update",
  "semver",
+ "tempfile",
 ]
 
 [[package]]

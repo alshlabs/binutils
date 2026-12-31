@@ -17,3 +17,6 @@ anyhow.workspace = true
 clap.workspace = true
 self_update.workspace = true
 semver.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

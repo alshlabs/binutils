@@ -2,6 +2,8 @@
 
 Replaces the running binary with the one in its newest `<bin>-v<version>` GitHub release. Prerelease builds never update.
 
+A package manager's package adds a text file holding the command that updates it, and `self-update` then prints that command instead of replacing the binary. The file is `../share/<bin>/managed-by` from the binary's folder, or `managed-by` beside it on Windows.
+
 ## API
 
 - `SelfUpdateCommand`: clap arguments of the `self-update` subcommand (`--check` only reports).

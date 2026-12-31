@@ -39,7 +39,7 @@ dsh
 
 ## Update and Uninstall
 
-To update `dsh` or `claude`, and what they ship with, run the install steps again. Every other binary updates itself with `<name> self-update`; `self-update --check` only reports whether an update is available.
+To update `dsh` or `claude`, and what they ship with, run the install steps again. Every other binary updates itself with `<name> self-update`; `self-update --check` only reports whether an update is available. If a package manager installed it, `self-update` prints the command to run instead.
 
 To uninstall, delete `$HOME/.local/portobello`, and the links to it in `$HOME/.local/bin`.
 

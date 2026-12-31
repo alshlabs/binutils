@@ -1,5 +1,8 @@
 //! `<bin> self-update` replaces the running binary with the one in its latest `<bin>-v<version>` release.
 
+use std::io::ErrorKind;
+use std::path::Path;
+
 use anyhow::Context;
 
 use crate::upgrade::UpgradeOptions;
@@ -37,6 +40,14 @@ pub fn main(
     return Ok(());
   }
 
+  // Homebrew and Scoop run it through links, and the marker is next to the real file.
+  let exe = std::env::current_exe()
+    .and_then(|exe| exe.canonicalize())
+    .context("find the running binary")?;
+  if let Some(command) = managed_by(bin_name, &exe)? {
+    anyhow::bail!("{bin_name} was installed by a package manager; to update it, run: {command}");
+  }
+
   println!("Starting Self Upgrade");
 
   match try_upgrade(&options).context("self-update")? {
@@ -49,4 +60,51 @@ pub fn main(
   }
 
   Ok(())
+}
+
+/// The command that updates this install, from the marker a package manager's package adds.
+fn managed_by(
+  bin_name: &str,
+  exe: &Path,
+) -> anyhow::Result<Option<String>> {
+  let dir = exe.with_file_name("");
+  let marker = if cfg!(windows) {
+    dir.join("managed-by")
+  } else {
+    dir.join("../share").join(bin_name).join("managed-by")
+  };
+
+  match std::fs::read_to_string(&marker) {
+    Ok(command) => Ok(Some(command.trim().to_owned())),
+    Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+      Ok(None)
+    }
+    Err(error) => Err(error).with_context(|| format!("read {}", marker.display())),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn reads_the_upgrade_command_of_a_package_manager() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (exe, marker) = if cfg!(windows) {
+      (root.join("rrm.exe"), root.join("managed-by"))
+    } else {
+      (root.join("bin/rrm"), root.join("share/rrm/managed-by"))
+    };
+    std::fs::create_dir_all(exe.with_file_name(""))?;
+    std::fs::create_dir_all(marker.with_file_name(""))?;
+
+    assert_eq!(managed_by("rrm", &exe)?, None);
+    std::fs::write(&marker, "brew upgrade rrm\n")?;
+    assert_eq!(
+      managed_by("rrm", &exe)?.as_deref(),
+      Some("brew upgrade rrm")
+    );
+    Ok(())
+  }
 }
