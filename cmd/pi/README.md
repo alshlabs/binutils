@@ -65,7 +65,7 @@ On Linux, Pi is a glibc build, so it won't run on musl distributions such as Alp
 
 ## Not included
 
-The other subcommands of the older `pi` wrapper (`exec`, `node`, `npm` and `self-update`) are gone. [`pi-subagent-mcp`](../pi_subagent_mcp/README.md) needs `exec`, so it doesn't work with this one.
+The other subcommands of the older `pi` wrapper (`exec`, `node`, `npm` and `self-update`) are gone.
 
 ## Updating
 

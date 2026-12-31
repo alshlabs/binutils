@@ -62,7 +62,7 @@ Dependency versions and features, package metadata and lints are declared once i
 - Every binary exposes `self-update` through `platform_self_update`, except `dsh`, `claude` and `pi`, which are more than one file and are updated by extracting a new archive.
 - Wrappers forward all arguments to the wrapped tool (`trailing_var_arg`, `allow_hyphen_values`, help and version flags disabled; `claude` and `pi` pass `args_os` on, as clap drops a leading `--`) and intercept only what must be. Parse an intercepted subcommand with clap so its help is generated; no hand-written usage text.
 - Wrappers replace themselves with the tool through `platform_exec` and disable the tool's own auto-updater.
-- A command never depends on another command's crate. Code two commands need moves to `platform`. `pi-subagent-mcp` runs the older `pi` wrapper next to it, which had an `exec` subcommand and is no longer built here; `cmd/pi` does not replace it.
+- A command never depends on another command's crate. Code two commands need moves to `platform`. `pi-subagent-mcp` runs the `pi` installed next to it, only through Pi's own `--mode rpc`.
 
 ## Platform
 

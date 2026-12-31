@@ -1,13 +1,16 @@
 //! `pi-subagent-mcp` is an MCP server over stdio that exposes tools for delegating
 //! work to `pi`: `run`, `list_models` and `list_sessions`.
 //!
-//! All tools run the `pi` binary installed next to this one (`pi exec`), not whichever `pi` is
-//! on `PATH`. `self-update [--check]` updates this binary itself.
+//! All tools talk to `pi --mode rpc`, using the `pi` installed next to this binary (`pi`, or
+//! `pi/bin/pi` from its release archive), not whichever `pi` is on `PATH`.
+//!
+//! `self-update [--check]` updates this binary itself.
 //!
 //! `run` creates or resumes a session under `<PI_RUN_DIR>/sessions/<id>/`, starts
-//! `pi --mode json --session-dir <folder> --session-id <id> --model <model>` in the session's
-//! folder, sends the prompt on stdin, streams progress as MCP progress notifications, and
-//! returns pi's final assistant text followed by the session ID. A session's `meta.json`
+//! `pi --mode rpc --session-dir <folder> --session-id <id> --model <model>` in the session's
+//! folder, sends it the prompt, streams progress as MCP progress notifications, closes pi's
+//! stdin once it has settled, and returns pi's final assistant text followed by the session ID.
+//! Dialogs of pi's extensions are cancelled, as nobody can answer them. A session's `meta.json`
 //! records its absolute `cwd`, `model`, `read_only` setting and a short label from its first
 //! prompt. `read_only` restricts pi to `read,grep,find,ls` and disables MCP on every run.
 //! `thinking` adds `--thinking <level>`; without it, a resumed session keeps the level it last
@@ -75,6 +78,7 @@ const SUPPORTED_PROTOCOL_VERSIONS: [&str; 5] = [
   "2024-11-05",
   "2024-10-07",
 ];
+const PROMPT_ID: &str = "prompt";
 const HEARTBEAT: Duration = Duration::from_secs(10);
 const LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
@@ -132,17 +136,24 @@ fn main() -> anyhow::Result<()> {
 fn sibling_pi() -> anyhow::Result<PathBuf> {
   let exe = std::env::current_exe().context("find this executable")?;
   let exe = dunce::canonicalize(&exe).with_context(|| format!("resolve {}", exe.display()))?;
-  let pi = exe.with_file_name(format!("pi{}", std::env::consts::EXE_SUFFIX));
-  if !pi
-    .try_exists()
-    .with_context(|| format!("check {}", pi.display()))?
-  {
-    anyhow::bail!(
-      "{} is missing, install pi next to pi-subagent-mcp",
-      pi.display()
-    );
+  let dir = exe
+    .parent()
+    .with_context(|| format!("no folder for {}", exe.display()))?;
+  find_pi(dir)
+}
+
+fn find_pi(dir: &Path) -> anyhow::Result<PathBuf> {
+  let name = format!("pi{}", std::env::consts::EXE_SUFFIX);
+  let installed = dir.join("pi").join("bin").join(&name);
+  for pi in [dir.join(&name), installed.clone()] {
+    if pi.is_file() {
+      return Ok(pi);
+    }
   }
-  Ok(pi)
+  anyhow::bail!(
+    "{} is missing, install pi next to pi-subagent-mcp",
+    installed.display()
+  )
 }
 
 fn absolute_run_dir(log_dir: &Path) -> anyhow::Result<PathBuf> {
@@ -946,11 +957,15 @@ fn execute_run(
   };
   let stdout_handle = spawn_stdout_reader(stdout, stdout_tx);
   let stderr_handle = thread::spawn(move || read_stderr_tail(stderr));
-  let prompt_handle = thread::spawn(move || write_prompt(stdin, &prompt));
+  let (commands, outbox) = mpsc::channel();
+  let commands_handle = thread::spawn(move || write_commands(stdin, &outbox));
+  let prompt = json!({"id": PROMPT_ID, "type": "prompt", "message": prompt});
+  let commands = commands.send(prompt).is_ok().then_some(commands);
   let started = Instant::now();
   let mut last = None;
-  let mut drive = Drive {
+  let drive = Drive {
     child: &mut child,
+    commands,
     rx,
     events,
     key,
@@ -959,12 +974,12 @@ fn execute_run(
     started,
   };
   // Something pi started can keep its pipes open, so a stopped pi's readers aren't joined
-  let result = match drive_pi(&mut drive, &mut last) {
+  let result = match drive_pi(drive, &mut last) {
     LoopEnd::Canceled => Err(RunFailure::Aborted),
     LoopEnd::Failed(message) => Err(RunFailure::Message(message)),
     LoopEnd::Exited(status) => {
       let joined = join_pipe(stdout_handle, "read pi's stdout")
-        .and_then(|()| join_pipe(prompt_handle, "write the prompt to pi"));
+        .and_then(|()| join_pipe(commands_handle, "write to pi"));
       match joined {
         Ok(()) => {
           let stderr = String::from_utf8_lossy(&collect_output(stderr_handle)).into_owned();
@@ -1054,14 +1069,20 @@ fn join_pipe(
   }
 }
 
-fn write_prompt(
+/// Writes commands to pi until their sender is dropped, then closes its stdin, on which pi
+/// exits. A pi that has exited already says why in its status and stderr.
+fn write_commands(
   mut stdin: ChildStdin,
-  prompt: &str,
+  commands: &Receiver<Value>,
 ) -> io::Result<()> {
-  match stdin.write_all(prompt.as_bytes()) {
-    Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error),
-    Ok(()) | Err(_) => Ok(()),
+  for command in commands {
+    match rpc::write(&mut stdin, &command) {
+      Ok(()) => {}
+      Err(error) if error.kind() == io::ErrorKind::BrokenPipe => break,
+      Err(error) => return Err(error),
+    }
   }
+  Ok(())
 }
 
 fn resolve_cwd(cwd: Option<String>) -> Result<PathBuf, RunFailure> {
@@ -1392,12 +1413,6 @@ fn open_lock(path: &Path) -> anyhow::Result<File> {
     .with_context(|| format!("open {}", path.display()))
 }
 
-fn pi_command(pi: &Path) -> Command {
-  let mut command = Command::new(pi);
-  command.arg("exec");
-  command
-}
-
 fn pi_args(
   id: &str,
   session_dir: &Path,
@@ -1406,7 +1421,7 @@ fn pi_args(
 ) -> Vec<String> {
   let mut args = vec![
     "--mode".to_owned(),
-    "json".to_owned(),
+    "rpc".to_owned(),
     "--session-dir".to_owned(),
     session_dir.to_string_lossy().into_owned(),
     "--session-id".to_owned(),
@@ -1435,7 +1450,7 @@ fn spawn_pi(
   id: &str,
   session_dir: &Path,
 ) -> Result<Child, RunFailure> {
-  let mut command = pi_command(pi);
+  let mut command = Command::new(pi);
   command.args(pi_args(id, session_dir, meta, thinking));
   command
     .current_dir(cwd)
@@ -1484,6 +1499,8 @@ fn spawn_stdout_reader(
 
 struct Drive<'a> {
   child: &'a mut Child,
+  /// Dropped once pi has nothing left to do, which closes its stdin.
+  commands: Option<Sender<Value>>,
   rx: &'a Receiver<WorkerInput>,
   events: &'a Sender<MainEvent>,
   key: &'a str,
@@ -1493,11 +1510,12 @@ struct Drive<'a> {
 }
 
 fn drive_pi(
-  drive: &mut Drive,
+  drive: Drive,
   last: &mut Option<Value>,
 ) -> LoopEnd {
   let Drive {
     child,
+    mut commands,
     rx,
     events,
     key,
@@ -1505,7 +1523,8 @@ fn drive_pi(
     progress_enabled,
     started,
   } = drive;
-  let mut deadline = if *progress_enabled {
+  let mut accepted = false;
+  let mut deadline = if progress_enabled {
     started.checked_add(HEARTBEAT)
   } else {
     None
@@ -1514,10 +1533,10 @@ fn drive_pi(
   let mut status = None;
   let mut stdout_closed = false;
   loop {
-    if *progress_enabled && deadline.is_some_and(|at| Instant::now() >= at) {
+    if progress_enabled && deadline.is_some_and(|at| Instant::now() >= at) {
       if events
         .send(MainEvent::Progress {
-          key: (*key).to_owned(),
+          key: key.to_owned(),
           message: current.clone(),
         })
         .is_err()
@@ -1540,7 +1559,7 @@ fn drive_pi(
     if stdout_closed && let Some(exit) = status {
       return LoopEnd::Exited(exit);
     }
-    let timeout = loop_timeout(*progress_enabled, deadline, stdout_closed);
+    let timeout = loop_timeout(progress_enabled, deadline, stdout_closed);
     let input = match timeout {
       Some(timeout) => match rx.recv_timeout(timeout) {
         Ok(input) => Some(input),
@@ -1564,6 +1583,7 @@ fn drive_pi(
     };
     match input {
       WorkerInput::Event(event) => {
+        converse(&event, &mut commands, &mut accepted, last);
         if let Some(message) = note_event(&event, last) {
           if let Err(error) = append_log(log, &message) {
             stop_child(child);
@@ -1572,7 +1592,7 @@ fn drive_pi(
           current = message;
           if events
             .send(MainEvent::Progress {
-              key: (*key).to_owned(),
+              key: key.to_owned(),
               message: current.clone(),
             })
             .is_err()
@@ -1588,6 +1608,46 @@ fn drive_pi(
         return LoopEnd::Canceled;
       }
     }
+  }
+}
+
+/// Pi's side of the RPC protocol that needs a reaction: ends the conversation once the prompt
+/// is dealt with, and cancels dialogs, which would block pi forever.
+fn converse(
+  event: &Value,
+  commands: &mut Option<Sender<Value>>,
+  accepted: &mut bool,
+  last: &mut Option<Value>,
+) {
+  let field = |key: &str| event.get(key).and_then(Value::as_str);
+  match field("type") {
+    Some("response") if field("id") == Some(PROMPT_ID) => {
+      if event.get("success").and_then(Value::as_bool) != Some(true) {
+        *last = Some(json!({"stopReason": "error", "errorMessage": field("error")}));
+        *commands = None;
+      } else if event.pointer("/data/disposition").and_then(Value::as_str) == Some("handled") {
+        *commands = None;
+      } else {
+        *accepted = true;
+      }
+    }
+    // An extension can start a run of its own before the prompt
+    Some("agent_settled") if *accepted => *commands = None,
+    Some("extension_ui_request")
+      if matches!(
+        field("method"),
+        Some("select" | "confirm" | "input" | "editor")
+      ) =>
+    {
+      let answer =
+        json!({"type": "extension_ui_response", "id": event.get("id"), "cancelled": true});
+      if let Some(commands) = commands
+        && let Err(error) = commands.send(answer)
+      {
+        eprintln!("pi_subagent_mcp: cancel a dialog of pi: {error}");
+      }
+    }
+    _ => {}
   }
 }
 
@@ -1794,7 +1854,7 @@ fn list_models_worker(
   pi: &Path,
   model: &str,
 ) -> Value {
-  let mut command = pi_command(pi);
+  let mut command = Command::new(pi);
   command
     .args(["--mode", "rpc", "--no-session", "--no-mcp"])
     .stdin(Stdio::piped())
@@ -1806,16 +1866,20 @@ fn list_models_worker(
       return tool_error(&format!("list pi models failed: {error}"));
     }
   };
-  let (Some(stdin), Some(stdout), Some(stderr)) =
+  let (Some(mut stdin), Some(stdout), Some(stderr)) =
     (child.stdin.take(), child.stdout.take(), child.stderr.take())
   else {
     stop_child(&mut child);
     return tool_error("list pi models failed: pi started without piped stdio");
   };
-  if let Err(error) = write_prompt(stdin, "{\"type\":\"get_available_models\"}\n") {
+  if let Err(error) = rpc::write(&mut stdin, &json!({"type": "get_available_models"}))
+    && error.kind() != io::ErrorKind::BrokenPipe
+  {
     stop_child(&mut child);
     return tool_error(&format!("list pi models failed: ask pi: {error}"));
   }
+  // Pi answers, then exits
+  drop(stdin);
   let stdout_handle = thread::spawn(move || read_all(stdout));
   let stderr_handle = thread::spawn(move || read_all(stderr));
   let started = Instant::now();
@@ -1984,7 +2048,7 @@ fn terminate(child: &Child) -> anyhow::Result<()> {
   nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).context("send SIGTERM")
 }
 
-/// Windows has no SIGTERM, and `pi` runs node as a child there, so end the tree.
+/// Windows has no SIGTERM, and the `pi` wrapper runs pi as a child there, so end the tree.
 #[cfg(windows)]
 fn terminate(child: &Child) -> anyhow::Result<()> {
   let output = Command::new("taskkill")
@@ -2378,6 +2442,44 @@ mod tests {
     Ok(())
   }
 
+  #[test]
+  fn ends_the_conversation_when_the_prompt_is_rejected_or_handled() {
+    let respond = |event: Value| {
+      let (sender, _outbox) = mpsc::channel();
+      let mut commands = Some(sender);
+      let mut last = None;
+      converse(&event, &mut commands, &mut false, &mut last);
+      (commands.is_none(), last)
+    };
+    assert_eq!(
+      respond(json!({"type": "response", "id": "prompt", "success": false, "error": "no key"})),
+      (
+        true,
+        Some(json!({"stopReason": "error", "errorMessage": "no key"}))
+      )
+    );
+    let handled = json!({"type": "response", "id": "prompt", "success": true, "data": {"disposition": "handled"}});
+    assert_eq!(respond(handled), (true, None));
+    let other = json!({"type": "response", "id": "other", "success": false});
+    assert_eq!(respond(other), (false, None));
+  }
+
+  #[test]
+  fn finds_pi_as_a_file_or_in_its_install_folder() -> anyhow::Result<()> {
+    let name = format!("pi{}", std::env::consts::EXE_SUFFIX);
+    let dir = tempfile::tempdir()?;
+    let bin = dir.path().join("pi").join("bin");
+    std::fs::create_dir_all(&bin)?;
+    assert!(find_pi(dir.path()).is_err());
+    std::fs::write(bin.join(&name), "")?;
+    assert_eq!(find_pi(dir.path())?, bin.join(&name));
+
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join(&name), "")?;
+    assert_eq!(find_pi(dir.path())?, dir.path().join(&name));
+    Ok(())
+  }
+
   #[cfg(unix)]
   fn passing_status() -> anyhow::Result<ExitStatus> {
     Ok(Command::new("true").status()?)
@@ -2409,8 +2511,25 @@ mod tests {
     assert_eq!(resolve_cwd(Some(String::new())).ok(), default);
   }
 
-  /// Runs a `run` tool call against a fake pi script in the run's `cwd`: `sh exec ...`
-  /// runs the script named `exec`.
+  /// Writes an executable script. `install` does the writing: a process another test starts
+  /// could inherit our open file, and running the script would fail with "text file busy".
+  #[cfg(unix)]
+  fn fake_pi(
+    dir: &Path,
+    script: &str,
+  ) -> anyhow::Result<PathBuf> {
+    let source = dir.join("fake-pi.sh");
+    let pi = dir.join("fake-pi");
+    std::fs::write(&source, format!("#!/bin/sh\n{script}"))?;
+    let status = Command::new("install")
+      .args(["-m", "755"])
+      .args([&source, &pi])
+      .status()?;
+    anyhow::ensure!(status.success(), "install the fake pi: {status}");
+    Ok(pi)
+  }
+
+  /// Runs a `run` tool call against a fake pi script in the run's `cwd`.
   #[cfg(unix)]
   fn with_fake_pi(
     script: &str,
@@ -2418,20 +2537,16 @@ mod tests {
     talk: impl FnOnce(&mut dyn BufRead, io::PipeWriter) -> anyhow::Result<()>,
   ) -> anyhow::Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
-    std::fs::write(dir.path().join("exec"), script)?;
+    let pi = fake_pi(dir.path(), script)?;
     let call = json!({
       "name": "run",
       "arguments": {"prompt": prompt, "cwd": dir.path(), "thinking": "low"},
       "_meta": {"progressToken": "t"},
     });
-    with_server(
-      PathBuf::from("sh"),
-      &dir.path().join("logs"),
-      |reader, mut client_out| {
-        rpc::write(&mut client_out, &rpc::request(1, "tools/call", &call))?;
-        talk(reader, client_out)
-      },
-    )?;
+    with_server(pi, &dir.path().join("logs"), |reader, mut client_out| {
+      rpc::write(&mut client_out, &rpc::request(1, "tools/call", &call))?;
+      talk(reader, client_out)
+    })?;
     Ok(dir)
   }
 
@@ -2459,9 +2574,17 @@ done
 printf '{"type":"session","version":3,"id":"%s","cwd":"%s"}\n' "$id" "$PWD" > "$dir/2026-12-29T00-00-00-000Z_$id.jsonl"
 printf '{"type":"message","message":{"role":"user","content":"hi"}}\n' >> "$dir/2026-12-29T00-00-00-000Z_$id.jsonl"
 head -c 200000 /dev/zero >&2
-cat > prompt
+IFS= read -r prompt
+printf '%s' "$prompt" > prompt
+printf '%s\n' '{"type":"agent_settled"}'
+printf '%s\n' '{"id":"prompt","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
+printf '%s\n' '{"type":"extension_ui_request","id":"d1","method":"confirm","title":"Sure?"}'
+IFS= read -r answer
+printf '%s' "$answer" > answer
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"working"}]}}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"done \ud83d"}]}}'
+printf '%s\n' '{"type":"agent_settled"}'
+cat > rest
 "#;
     let prompt = "x".repeat(200_000);
     let mut args = String::new();
@@ -2490,7 +2613,20 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
       Ok(())
     })?;
     args.push_str(&std::fs::read_to_string(dir.path().join("args"))?);
-    assert_eq!(std::fs::read_to_string(dir.path().join("prompt"))?, prompt);
+    let sent = |name: &str| -> anyhow::Result<Value> {
+      Ok(serde_json::from_slice(&std::fs::read(
+        dir.path().join(name),
+      )?)?)
+    };
+    assert_eq!(
+      sent("prompt")?,
+      json!({"id": "prompt", "type": "prompt", "message": prompt})
+    );
+    assert_eq!(
+      sent("answer")?,
+      json!({"type": "extension_ui_response", "id": "d1", "cancelled": true})
+    );
+    assert_eq!(std::fs::read_to_string(dir.path().join("rest"))?, "");
     assert!(args.contains("--session-id "), "{args}");
     assert!(args.contains("--session-dir "), "{args}");
     assert!(args.contains("--model p/m --thinking low"), "{args}");
@@ -2559,7 +2695,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
       pi_args("s1", dir, &meta, None),
       vec![
         "--mode",
-        "json",
+        "rpc",
         "--session-dir",
         "/tmp/sessions/s1",
         "--session-id",
@@ -2576,7 +2712,7 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":
       pi_args("s1", dir, &read_only, Some("high")),
       vec![
         "--mode",
-        "json",
+        "rpc",
         "--session-dir",
         "/tmp/sessions/s1",
         "--session-id",
@@ -2883,8 +3019,8 @@ printf "Warning: No project session found with id '%s'; creating a new session w
 printf 'real error\n' >&2
 exit 1
 "#;
-    std::fs::write(project.join("exec"), script)?;
-    with_server(PathBuf::from("sh"), &run_dir, |reader, mut client_out| {
+    let pi = fake_pi(&project, script)?;
+    with_server(pi, &run_dir, |reader, mut client_out| {
       let call = json!({
         "name": "run",
         "arguments": {"prompt": "task", "cwd": cwd},
@@ -2909,8 +3045,8 @@ exit 1
     let sessions = run_dir.join("sessions");
     let existing = session_dir_with_jsonl(&sessions, "existing", &cwd, "x")?;
     let resume_script = "printf '%s\\n' \"Warning: No project session found with id 'existing'; creating a new session with that id.\" >&2\nexit 1\n";
-    std::fs::write(project.join("exec"), resume_script)?;
-    with_server(PathBuf::from("sh"), &run_dir, |reader, mut client_out| {
+    let pi = fake_pi(&project, resume_script)?;
+    with_server(pi, &run_dir, |reader, mut client_out| {
       let call = json!({
         "name": "run",
         "arguments": {"prompt": "task", "session_id": "existing"},
