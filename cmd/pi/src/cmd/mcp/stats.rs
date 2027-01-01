@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-const INTERVAL: Duration = Duration::from_mins(1);
+const INTERVAL: Duration = Duration::from_secs(10);
 
 /// What a run has used, from pi's events.
 pub struct Stats {
@@ -159,35 +159,35 @@ mod tests {
     let tool = |failed: bool| json!({"type": "tool_execution_end", "isError": failed});
 
     send(0, request());
-    assert_eq!(send(10, response(1_000, 50)), None);
-    send(10, json!({"type": "tool_execution_start"}));
-    send(50, tool(false));
-    send(50, request());
+    assert_eq!(send(5, response(1_000, 50)), None);
+    send(5, json!({"type": "tool_execution_start"}));
+    send(10, tool(false));
+    send(10, request());
     assert_eq!(
-      send(60, response(1_000, 100)).as_deref(),
+      send(25, response(1_000, 100)).as_deref(),
       Some("tokens: 2000 output in 20s, 100 tok/s, context 100")
     );
     let limit = json!({"model": {"contextWindow": 400}});
     send(
-      60,
+      26,
       json!({"type": "response", "command": "get_state", "data": limit}),
     );
-    send(60, json!({"type": "tool_execution_start"}));
-    send(100, tool(true));
-    send(100, request());
-    assert_eq!(send(119, response(0, 0)), None);
+    send(26, json!({"type": "tool_execution_start"}));
+    send(30, tool(true));
+    send(30, request());
+    assert_eq!(send(34, response(0, 0)), None);
     assert_eq!(
       send(
-        119,
+        34,
         json!({"type": "message_end", "message": {"role": "assistant"}})
       ),
       None
     );
-    send(119, request());
-    assert_eq!(send(119, response(0, 120)), None);
-    send(120, request());
+    send(34, request());
+    assert_eq!(send(34, response(0, 120)), None);
+    send(34, request());
     assert_eq!(
-      send(160, response(1_000, 200)).as_deref(),
+      send(74, response(1_000, 200)).as_deref(),
       Some("tokens: 3000 output in 1m0s, 50 tok/s, context 200/400 (50%)")
     );
     assert_eq!(
