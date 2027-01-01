@@ -38,6 +38,7 @@ use super::permission::Mode;
 use super::session;
 use super::session::Session;
 use super::session::Tool;
+use super::session::Turn;
 use super::sessions;
 use super::translate;
 use crate::pi;
@@ -230,8 +231,8 @@ enum Then {
     editor: Value,
     title: String,
   },
-  /// Reply `{}` to the editor's request.
-  Reply {
+  /// A steering message sent to a running turn: reply with its outcome.
+  Steer {
     editor: Value,
   },
   Stats,
@@ -262,7 +263,7 @@ impl Then {
       | Then::SetModel { editor, .. }
       | Then::Options { editor }
       | Then::Title { editor, .. }
-      | Then::Reply { editor } => Some(editor),
+      | Then::Steer { editor } => Some(editor),
       Then::Commands
       | Then::Prompt
       | Then::Stats
@@ -695,20 +696,13 @@ impl<W: io::Write> Agent<W> {
       | "session/set_title" => self.on_saved_session(method, id, params),
       "session/prompt" => {
         let sid = str_param(params, "sessionId")?;
-        if self.session(sid)?.prompt.is_some() {
+        if self.session(sid)?.turn.is_some() {
           return Err(invalid("a prompt is already running in this session"));
         }
-        self.ensure_running(sid)?;
-        let (message, images) = session::prompt_input(params.get("prompt"));
-        let session = self.session(sid)?;
-        session.prompt = Some(id.clone());
-        session.cancelled = false;
-        session.last_assistant = None;
-        let command = json!({"type": "prompt", "message": message, "images": images});
-        if let Err(e) = self.pi(sid, command, Then::Prompt) {
-          self.session(sid)?.prompt = None;
-          return Err(e.into());
-        }
+        let turn = Turn {
+          editor: Some(id.clone()),
+        };
+        self.start_turn(sid, turn, params.get("prompt"))?;
         Ok(None)
       }
       "session/close" => {
@@ -724,19 +718,89 @@ impl<W: io::Write> Agent<W> {
       }
       "session/set_config_option" => self.on_config_option(id, params),
       // opencode's extension for steering a running turn
-      "_session/steering" => {
-        let sid = str_param(params, "sessionId")?;
-        self.session(sid)?;
-        self.ensure_running(sid)?;
-        let (message, images) = session::prompt_input(params.get("prompt"));
-        let command = json!({"type": "steer", "message": message, "images": images});
-        self.pi(sid, command, Then::Reply { editor: id.clone() })?;
-        Ok(None)
-      }
+      "_session/steering" => self.on_steering(id, params),
       _ => Err(RpcError {
         code: rpc::METHOD_NOT_FOUND,
         message: format!("unknown method {method}"),
       }),
+    }
+  }
+
+  /// Steers the running turn. Idle, the message starts a turn of its own, so it is not
+  /// lost to a queue that no prompt would drain.
+  fn on_steering(
+    &mut self,
+    id: &Value,
+    params: &Value,
+  ) -> Result<Option<Value>, RpcError> {
+    let sid = str_param(params, "sessionId")?;
+    let session = self.session(sid)?;
+    let running = session.running();
+    let busy = session.parent.is_some() || session.turn.is_some();
+    if running {
+      let (message, images) = session::prompt_input(params.get("prompt"));
+      let command = json!({"type": "steer", "message": message, "images": images});
+      self.pi(sid, command, Then::Steer { editor: id.clone() })?;
+      return Ok(None);
+    }
+    if busy {
+      return Ok(Some(json!({"outcome": "failed"})));
+    }
+    let prompt_required = params
+      .pointer("/_meta/steering/idleBehavior")
+      .and_then(Value::as_str)
+      == Some("promptRequired");
+    if prompt_required {
+      return Ok(Some(
+        json!({"outcome": "promptRequired", "reason": "noRunningTurn"}),
+      ));
+    }
+    self.start_turn(sid, Turn { editor: None }, params.get("prompt"))?;
+    Ok(Some(json!({"outcome": "startedNewTurn", "detached": true})))
+  }
+
+  /// Sends the prompt of a new turn to the session's pi; a turn without an editor request
+  /// is steered, as pi would refuse a prompt while an extension's run is still streaming.
+  fn start_turn(
+    &mut self,
+    sid: &str,
+    turn: Turn,
+    prompt: Option<&Value>,
+  ) -> Result<(), RpcError> {
+    self.ensure_running(sid)?;
+    let (message, images) = session::prompt_input(prompt);
+    let detached = turn.editor.is_none();
+    let session = self.session(sid)?;
+    session.turn = Some(turn);
+    session.cancelled = false;
+    session.last_assistant = None;
+    let mut command = json!({"type": "prompt", "message": message, "images": images});
+    if detached {
+      command["streamingBehavior"] = json!("steer");
+    }
+    if let Err(e) = self.pi(sid, command, Then::Prompt) {
+      self.session(sid)?.turn = None;
+      return Err(e.into());
+    }
+    Ok(())
+  }
+
+  /// Ends a turn: a request id gets the stop reason or the error; a turn without one
+  /// shows an error in the chat.
+  fn end_turn(
+    &mut self,
+    sid: &str,
+    turn: Turn,
+    result: Result<&str, &str>,
+  ) {
+    match (turn.editor, result) {
+      (Some(editor), Ok(reason)) => self.reply(&editor, &json!({"stopReason": reason})),
+      (Some(editor), Err(message)) => self.reply_error(&editor, message),
+      (None, Ok(_)) => {}
+      (None, Err(message)) => {
+        let text = format!("Error: {message}");
+        self.update(sid, &translate::chunk("agent_message_chunk", &text));
+      }
     }
   }
 
@@ -934,8 +998,7 @@ impl<W: io::Write> Agent<W> {
     };
     let is_child = session.parent.is_some();
     if is_child {
-      let active = session.work.is_some() && (session.prompt.is_some() || session.pi.is_some());
-      if !active {
+      if session.work.is_none() || session.pi.is_none() {
         return;
       }
       if let Some(session) = self.sessions.get_mut(sid) {
@@ -946,10 +1009,10 @@ impl<W: io::Write> Agent<W> {
       return;
     }
     let children = self.running_children(sid);
-    if session.prompt.is_none() && children.is_empty() {
+    if session.turn.is_none() && children.is_empty() {
       return;
     }
-    if session.prompt.is_some() {
+    if session.turn.is_some() {
       if let Some(session) = self.sessions.get_mut(sid) {
         session.cancelled = true;
       }
@@ -1056,8 +1119,8 @@ impl<W: io::Write> Agent<W> {
     let Some(mut session) = self.sessions.remove(sid) else {
       return;
     };
-    if let Some(prompt) = session.prompt.take() {
-      self.reply(&prompt, &json!({"stopReason": "cancelled"}));
+    if let Some(turn) = session.turn.take() {
+      self.end_turn(sid, turn, Ok("cancelled"));
     }
     self.fail_pending(sid, "the session was closed");
     if let Some(pi) = session.pi {
@@ -1103,7 +1166,7 @@ impl<W: io::Write> Agent<W> {
       .pi
       .take()
       .map_or_else(String::new, session::Pi::wait);
-    let prompt = session.prompt.take();
+    let turn = session.turn.take();
     let is_child = session.parent.is_some();
     let work = session.work.take();
     self.fail_tools(sid);
@@ -1122,8 +1185,8 @@ impl<W: io::Write> Agent<W> {
         self.send_pi(&work.parent, &subagent_response(&work.ui_id, &result));
       }
     } else {
-      if let Some(prompt) = prompt {
-        self.reply_error(&prompt, &message);
+      if let Some(turn) = turn {
+        self.end_turn(sid, turn, Err(message.as_str()));
       }
       let children = self.running_children(sid);
       for child in children {
@@ -1157,7 +1220,7 @@ impl<W: io::Write> Agent<W> {
       session.generation = self.next_id;
       thread::spawn(move || session::stop(vec![pi]));
     }
-    session.prompt = None;
+    session.turn = None;
     session.cancelled = false;
     session.last_assistant = None;
     self.fail_tools(child);
@@ -1356,7 +1419,7 @@ impl<W: io::Write> Agent<W> {
         .as_ref()
         .map_or_default(translate::assistant_text);
       session.cancelled = false;
-      session.prompt = None;
+      session.turn = None;
       self.chain(
         sid,
         json!({"type": "get_session_stats"}),
@@ -1368,7 +1431,7 @@ impl<W: io::Write> Agent<W> {
       );
       return;
     }
-    let Some(prompt) = session.prompt.take() else {
+    let Some(turn) = session.turn.take() else {
       return;
     };
     let stop = translate::stop_reason(
@@ -1377,10 +1440,7 @@ impl<W: io::Write> Agent<W> {
     );
     session.cancelled = false;
     session.last_assistant = None;
-    match stop {
-      Ok(reason) => self.reply(&prompt, &json!({"stopReason": reason})),
-      Err(message) => self.reply_error(&prompt, &message),
-    }
+    self.end_turn(sid, turn, stop.as_deref().map_err(String::as_str));
     self.chain(sid, json!({"type": "get_session_stats"}), Then::Stats);
   }
 
@@ -1414,6 +1474,10 @@ impl<W: io::Write> Agent<W> {
         self.deliver_child(&child, &stop, &text, None);
       }
       Then::Models { .. } | Then::Levels { .. } | Then::Prompt => {}
+      Then::Steer { editor } => {
+        eprintln!("pi acp: pi refused a steering message: {error}");
+        self.reply(&editor, &json!({"outcome": "failed"}));
+      }
       other => match other.editor() {
         Some(editor) => self.reply_error(editor, error),
         None => eprintln!("pi acp: {error}"),
@@ -1544,15 +1608,11 @@ impl<W: io::Write> Agent<W> {
       Then::Commands => self.update(sid, &translate::commands(data)),
       Then::Prompt => {
         let handled = data.get("disposition").and_then(Value::as_str) == Some("handled");
-        if !ok || handled {
-          let prompt = session.prompt.take();
-          if let Some(prompt) = prompt {
-            if ok {
-              self.reply(&prompt, &json!({"stopReason": "end_turn"}));
-            } else {
-              self.reply_error(&prompt, error);
-            }
-          }
+        if (!ok || handled)
+          && let Some(turn) = session.turn.take()
+        {
+          let result = if ok { Ok("end_turn") } else { Err(error) };
+          self.end_turn(sid, turn, result);
         }
       }
       // The levels depend on the model
@@ -1566,7 +1626,15 @@ impl<W: io::Write> Agent<W> {
         self.reply(&editor, &result);
       }
       Then::Title { editor, title } => self.reply(&editor, &json!({"title": title})),
-      Then::Reply { editor } => self.reply(&editor, &json!({})),
+      Then::Steer { editor } => {
+        let running = session.running();
+        // A steer that lands after the turn ended would wait for the next prompt
+        if !running {
+          self.chain(sid, json!({"type": "clear_queue"}), Then::Ignore);
+        }
+        let outcome = if running { "injected" } else { "failed" };
+        self.reply(&editor, &json!({"outcome": outcome}));
+      }
       Then::Stats => {
         if let Some(update) = translate::usage(data) {
           self.update(sid, &update);
@@ -1989,7 +2057,9 @@ mod tests {
     let (mut agent, _inbox) = test_agent();
     let mut session = Session::new(PathBuf::new(), Vec::new(), None, None, false);
     session.generation = 7;
-    session.prompt = Some(json!(3));
+    session.turn = Some(Turn {
+      editor: Some(json!(3)),
+    });
     session.tools.insert("call".to_owned(), running_tool());
     agent.sessions.insert("root".to_owned(), session);
 
@@ -2071,13 +2141,198 @@ mod tests {
     running_pi(&mut agent, "root", dir.path())?;
 
     agent.cancel("root");
-    agent.sessions.get_mut("root").context("no session")?.prompt = Some(json!(1));
+    agent.sessions.get_mut("root").context("no session")?.turn = Some(Turn {
+      editor: Some(json!(1)),
+    });
     agent.cancel("root");
     agent.send_pi("root", &json!({"type": "end"}));
 
     assert_eq!(next_record(&inbox)?["type"], "clear_queue");
     assert_eq!(next_record(&inbox)?["type"], "abort");
     assert_eq!(next_record(&inbox)?["type"], "end");
+    Ok(())
+  }
+
+  fn reply_to(
+    agent: &Agent<Vec<u8>>,
+    id: u64,
+  ) -> anyhow::Result<Value> {
+    sent(agent)?
+      .into_iter()
+      .find(|m| m["id"] == id)
+      .context("no reply to the request")
+  }
+
+  #[cfg(unix)]
+  fn steer_request(
+    id: u64,
+    text: &str,
+  ) -> Value {
+    json!({"id": id, "method": "_session/steering", "params": {"sessionId": "root", "prompt": [{"type": "text", "text": text}]}})
+  }
+
+  #[cfg(unix)]
+  fn prompt_request(
+    id: u64,
+    text: &str,
+  ) -> Value {
+    json!({"id": id, "method": "session/prompt", "params": {"sessionId": "root", "prompt": [{"type": "text", "text": text}]}})
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn idle_steering_starts_a_turn_that_settles_silently() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut agent, inbox) = test_agent();
+    running_pi(&mut agent, "root", dir.path())?;
+
+    agent.on_editor(&steer_request(5, "hi"));
+    let prompt = next_record(&inbox)?;
+    assert_eq!(prompt["type"], "prompt");
+    assert_eq!(prompt["message"], "hi");
+    assert_eq!(prompt["streamingBehavior"], "steer");
+    assert_eq!(
+      reply_to(&agent, 5)?["result"],
+      json!({"outcome": "startedNewTurn", "detached": true})
+    );
+
+    agent.on_editor(&prompt_request(6, "again"));
+    assert!(reply_to(&agent, 6)?.get("error").is_some());
+
+    let replies = sent(&agent)?.len();
+    agent.on_pi("root", &json!({"type": "agent_settled"}));
+    assert_eq!(sent(&agent)?.len(), replies);
+    assert_eq!(next_record(&inbox)?["type"], "get_session_stats");
+
+    agent.on_editor(&prompt_request(7, "next"));
+    let next = next_record(&inbox)?;
+    assert_eq!(next["type"], "prompt");
+    assert!(next.get("streamingBehavior").is_none());
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn steering_a_running_turn_reports_the_outcome() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut agent, inbox) = test_agent();
+    running_pi(&mut agent, "root", dir.path())?;
+
+    agent.on_editor(&prompt_request(1, "go"));
+    assert_eq!(next_record(&inbox)?["type"], "prompt");
+
+    agent.on_editor(&steer_request(2, "more"));
+    let steer = next_record(&inbox)?;
+    assert_eq!(steer["type"], "steer");
+    assert_eq!(steer["message"], "more");
+    agent.on_pi(
+      "root",
+      &json!({"type": "response", "id": steer["id"], "success": true}),
+    );
+    assert_eq!(reply_to(&agent, 2)?["result"]["outcome"], "injected");
+
+    agent.on_editor(&steer_request(3, "refused"));
+    let refused = next_record(&inbox)?;
+    agent.on_pi(
+      "root",
+      &json!({"type": "response", "id": refused["id"], "success": false, "error": "nope"}),
+    );
+    assert_eq!(reply_to(&agent, 3)?["result"]["outcome"], "failed");
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn steer_answered_after_the_turn_ended_is_cleared() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut agent, inbox) = test_agent();
+    running_pi(&mut agent, "root", dir.path())?;
+
+    agent.on_editor(&prompt_request(1, "go"));
+    assert_eq!(next_record(&inbox)?["type"], "prompt");
+    agent.on_editor(&steer_request(2, "late"));
+    let steer = next_record(&inbox)?;
+    agent.on_pi("root", &json!({"type": "agent_settled"}));
+    assert!(reply_to(&agent, 1)?.get("result").is_some());
+    assert_eq!(next_record(&inbox)?["type"], "get_session_stats");
+
+    agent.on_pi(
+      "root",
+      &json!({"type": "response", "id": steer["id"], "success": true}),
+    );
+    assert_eq!(reply_to(&agent, 2)?["result"]["outcome"], "failed");
+    assert_eq!(next_record(&inbox)?["type"], "clear_queue");
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn steering_that_cannot_start_a_turn_is_refused_or_reported() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut agent, inbox) = test_agent();
+    running_pi(&mut agent, "root", dir.path())?;
+    let marker = |agent: &mut Agent<Vec<u8>>| agent.send_pi("root", &json!({"type": "marker"}));
+
+    let mut prompt_required = steer_request(1, "hi");
+    prompt_required["params"]["_meta"] = json!({"steering": {"idleBehavior": "promptRequired"}});
+    agent.on_editor(&prompt_required);
+    let reply = reply_to(&agent, 1)?;
+    assert_eq!(reply["result"]["outcome"], "promptRequired");
+    assert_eq!(reply["result"]["reason"], "noRunningTurn");
+    marker(&mut agent);
+    assert_eq!(next_record(&inbox)?["type"], "marker");
+
+    agent.on_editor(&json!({"id": 2, "method": "_session/steering", "params": {"sessionId": "nope", "prompt": []}}));
+    assert!(reply_to(&agent, 2)?.get("error").is_some());
+
+    let turn = Turn {
+      editor: Some(json!(3)),
+    };
+    let session = agent.sessions.get_mut("root").context("no session")?;
+    session.turn = Some(turn);
+    session.cancelled = true;
+    agent.on_editor(&steer_request(4, "cancelled"));
+    assert_eq!(reply_to(&agent, 4)?["result"]["outcome"], "failed");
+    marker(&mut agent);
+    assert_eq!(next_record(&inbox)?["type"], "marker");
+    Ok(())
+  }
+
+  #[test]
+  fn steering_an_idle_subagent_fails() -> anyhow::Result<()> {
+    let (mut agent, _inbox) = test_agent();
+    let parent = Session::new(PathBuf::new(), Vec::new(), None, None, true);
+    let child = Session::child(&parent, "root", None);
+    agent.sessions.insert("root".to_owned(), parent);
+    agent.sessions.insert("root.sub1".to_owned(), child);
+
+    agent.on_editor(&json!({"id": 1, "method": "_session/steering", "params": {"sessionId": "root.sub1", "prompt": []}}));
+    assert_eq!(reply_to(&agent, 1)?["result"]["outcome"], "failed");
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn a_rejected_turn_without_a_request_shows_its_error() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut agent, inbox) = test_agent();
+    running_pi(&mut agent, "root", dir.path())?;
+
+    agent.on_editor(&steer_request(1, "hi"));
+    let prompt = next_record(&inbox)?;
+    agent.on_pi(
+      "root",
+      &json!({"type": "response", "id": prompt["id"], "success": false, "error": "boom"}),
+    );
+    let chunk = sent(&agent)?
+      .into_iter()
+      .find(|m| m["params"]["update"]["content"]["text"] == "Error: boom")
+      .context("no error chunk")?;
+    assert_eq!(chunk["params"]["sessionId"], "root");
+    assert_eq!(
+      chunk["params"]["update"]["sessionUpdate"],
+      "agent_message_chunk"
+    );
     Ok(())
   }
 }

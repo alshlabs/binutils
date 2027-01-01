@@ -19,7 +19,7 @@ pub fn message_chunk(event: &Value) -> Option<Value> {
   Some(chunk(kind, text))
 }
 
-fn chunk(
+pub fn chunk(
   kind: &str,
   text: &str,
 ) -> Value {

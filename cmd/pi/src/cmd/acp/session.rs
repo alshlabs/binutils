@@ -51,8 +51,8 @@ pub struct Session {
   /// Tells this pi's events apart from those of an earlier one, of this or a closed
   /// session with the same id; unique per `pi --mode acp` process.
   pub generation: u64,
-  /// The editor's request id of the running `session/prompt`.
-  pub prompt: Option<Value>,
+  /// The running turn, if any.
+  pub turn: Option<Turn>,
   pub cancelled: bool,
   pub last_assistant: Option<Value>,
   pub tools: HashMap<String, Tool>,
@@ -63,6 +63,12 @@ pub struct Session {
   pub levels: Value,
   /// The thinking level; empty until the session has opened.
   pub thought: String,
+}
+
+/// The running turn of a session: a `session/prompt`, or a prompt that steering started.
+pub struct Turn {
+  /// The editor's request id of the `session/prompt`; none when steering started the turn.
+  pub editor: Option<Value>,
 }
 
 pub struct Tool {
@@ -111,7 +117,7 @@ impl Session {
       mode: Mode::Ask,
       pi: None,
       generation: 0,
-      prompt: None,
+      turn: None,
       cancelled: false,
       last_assistant: None,
       tools: HashMap::new(),
@@ -145,7 +151,7 @@ impl Session {
       mode: parent.mode,
       pi: None,
       generation: 0,
-      prompt: None,
+      turn: None,
       cancelled: false,
       last_assistant: None,
       tools: HashMap::new(),
@@ -215,6 +221,16 @@ impl Session {
     });
     self.pi = Some(Pi { child, stdin });
     Ok(())
+  }
+
+  /// Whether the session is working: a turn that is not cancelled, or for a subagent, work
+  /// with a pi.
+  pub fn running(&self) -> bool {
+    !self.cancelled
+      && match self.parent {
+        Some(_) => self.work.is_some() && self.pi.is_some(),
+        None => self.turn.is_some(),
+      }
   }
 
   pub fn send(
