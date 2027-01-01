@@ -6,10 +6,14 @@
 //! `run` starts the agent in the session's folder, opens a new ACP session or resumes one, sets
 //! its model and thinking level, sends the prompt, and streams tool calls as MCP progress
 //! notifications. It returns the agent's last message followed by the session ID, then closes
-//! the agent. The agent keeps the conversation; `<ACP_RUN_DIR>/sessions/<id>/meta.json` records
+//! the agent. The agent keeps the conversation; `~/.cache/acp/sessions/<id>/meta.json` records
 //! the agent's command and session ID, `cwd`, `model`, `read_only` setting and a short label from
 //! the first prompt. Sessions are locked while a run is active. Agents that can neither resume
 //! nor load a session get a new one on every run, and no session ID is returned.
+//!
+//! Each run appends to the session's `log`: who started it, tool calls, streamed text and
+//! thinking, and how it ended, with times in UTC. A starting server deletes the logs that weren't
+//! written to for 7 days.
 //!
 //! Permission requests are allowed, or with `read_only` rejected unless they are for a read or
 //! search. That only limits agents that ask.
@@ -17,8 +21,7 @@
 //! `list_models` opens a session to read the agent's model and thinking options.
 //! `list_sessions` returns the agent's 20 most recently used sessions, newest first.
 //!
-//! `ACP_MODEL` sets the default model (default: the agent's own). `ACP_RUN_DIR` sets where logs
-//! and sessions are stored (default `~/.cache/acp-run`), with times in UTC.
+//! `ACP_MODEL` sets the default model (default: the agent's own).
 //!
 //! When the client cancels a call or closes stdin, the agent is asked to cancel, then stopped if
 //! it is still running after a grace period.
@@ -68,7 +71,7 @@ fn main() -> anyhow::Result<()> {
   let mut command = vec![program_path(program)?];
   command.extend(rest.iter().map(|arg| arg.to_string_lossy().into_owned()));
 
-  let run_dir = platform_subagent_mcp::run_dir("ACP_RUN_DIR", "acp-run")?;
+  let run_dir = platform_subagent_mcp::run_dir("acp")?;
   let agent = Agent {
     command,
     model: std::env::var("ACP_MODEL")
@@ -76,7 +79,12 @@ fn main() -> anyhow::Result<()> {
       .filter(|model| !model.is_empty()),
     sessions_dir: run_dir.join("sessions"),
   };
-  platform_subagent_mcp::serve(&agent, &run_dir, io::stdin(), &mut io::stdout().lock())
+  platform_subagent_mcp::serve(
+    &agent,
+    &agent.sessions_dir,
+    io::stdin(),
+    &mut io::stdout().lock(),
+  )
 }
 
 /// A program given as a path is relative to this process, but runs in the session's folder.

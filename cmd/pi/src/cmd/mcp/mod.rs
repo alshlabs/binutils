@@ -1,4 +1,6 @@
+mod list;
 mod main;
+mod tail;
 
 pub use self::main::PiMcpCommand;
 pub use self::main::main;

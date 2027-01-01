@@ -18,9 +18,12 @@ use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
-use crate::log::append_log;
-use crate::log::prepare_log;
+use crate::log::DeltaKind;
+use crate::log::LogFile;
+use crate::log::log_path;
+use crate::log::remove_old_logs;
 use crate::session::valid_session_id;
+use crate::text::short_text;
 use crate::text::tool_error;
 use crate::tools::Descriptions;
 use crate::tools::tools_list;
@@ -47,12 +50,12 @@ pub trait Subagent: Clone + Send + 'static {
   fn descriptions(&self) -> Descriptions;
   fn run(
     &self,
-    call: &Call,
+    call: &mut Call,
     input: RunInput,
   ) -> RunExecution;
   fn list_models(
     &self,
-    call: &Call,
+    call: &mut Call,
   ) -> Value;
   fn list_sessions(&self) -> Value;
 }
@@ -62,13 +65,65 @@ pub struct Call {
   /// Messages from the agent, and the client's cancellation.
   pub inputs: Receiver<WorkerInput>,
   pub(crate) sender: Sender<WorkerInput>,
-  pub(crate) log: PathBuf,
+  client: String,
+  /// Set while a run is logged.
+  log: Option<LogFile>,
+  log_path: Option<PathBuf>,
   key: String,
   /// Set when the client wants progress notifications.
   events: Option<Sender<MainEvent>>,
 }
 
 impl Call {
+  /// Logs a run in the folder of its session, from its start to how it ended. The session must
+  /// stay locked until this returns: the log has one writer, and a reader takes the end of the
+  /// lock for the end of the log.
+  pub fn log_run(
+    &mut self,
+    session_dir: &Path,
+    run: impl FnOnce(&mut Call) -> Result<String, RunFailure>,
+  ) -> Result<String, RunFailure> {
+    let path = log_path(session_dir);
+    self.log = Some(LogFile::open(path.clone()).map_err(|error| failure(&error))?);
+    self.log_path = Some(path);
+    let started = format!("started by {} (pid {})", self.client, std::process::id());
+    self.log_entry(&started).map_err(|error| failure(&error))?;
+    let result = run(self);
+    let logged = match &result {
+      Ok(_) => self.log_entry("done"),
+      Err(RunFailure::Aborted) => self.log_entry("aborted"),
+      Err(RunFailure::Message(message)) => self.log_entry(&format!("failed: {message}")),
+    };
+    self.log = None;
+    match logged {
+      Err(error) if result.is_ok() => Err(failure(&error)),
+      Err(error) => {
+        eprintln!("subagent-mcp: log the end of a run: {error:#}");
+        result
+      }
+      Ok(()) => result,
+    }
+  }
+
+  pub(crate) fn log_entry(
+    &mut self,
+    message: &str,
+  ) -> anyhow::Result<()> {
+    self.log.as_mut().map_or(Ok(()), |log| log.entry(message))
+  }
+
+  pub(crate) fn log_delta(
+    &mut self,
+    kind: DeltaKind,
+    text: &str,
+    new_message: bool,
+  ) -> anyhow::Result<()> {
+    self
+      .log
+      .as_mut()
+      .map_or(Ok(()), |log| log.delta(kind, text, new_message))
+  }
+
   /// Sends a progress notification if the client wants them; false when the server is gone.
   pub(crate) fn progress(
     &self,
@@ -138,20 +193,28 @@ pub enum RunFailure {
   Message(String),
 }
 
-struct Server<'a, S> {
-  subagent: &'a S,
-  log_dir: &'a Path,
+fn failure(error: &anyhow::Error) -> RunFailure {
+  RunFailure::Message(format!("{error:#}"))
 }
 
-/// Serves MCP on `input` and `out` until `input` closes, which cancels every call. Logs go to
-/// `log_dir`.
+struct Server<'a, S> {
+  subagent: &'a S,
+  client: String,
+}
+
+/// Serves MCP on `input` and `out` until `input` closes, which cancels every call. First deletes
+/// the old logs of the sessions in `sessions_dir`.
 pub fn serve<S: Subagent>(
   subagent: &S,
-  log_dir: &Path,
+  sessions_dir: &Path,
   input: impl Read + Send + 'static,
   out: &mut impl Write,
 ) -> anyhow::Result<()> {
-  let server = Server { subagent, log_dir };
+  remove_old_logs(sessions_dir);
+  let mut server = Server {
+    subagent,
+    client: "unknown".to_owned(),
+  };
   let (events_tx, events_rx) = mpsc::channel::<MainEvent>();
   let reader_tx = events_tx.clone();
   let reader = thread::spawn(move || read_client(input, &reader_tx));
@@ -226,7 +289,7 @@ pub fn serve<S: Subagent>(
 
 impl<S: Subagent> Server<'_, S> {
   fn handle_message(
-    &self,
+    &mut self,
     message: &Value,
     out: &mut impl Write,
     pending: &mut HashMap<String, Pending>,
@@ -244,7 +307,10 @@ impl<S: Subagent> Server<'_, S> {
       "initialize" => {
         if let Some(id) = id {
           match initialize_result(S::NAME, object.get("params")) {
-            Ok(result) => rpc::write(out, &rpc::response(&id, &result))?,
+            Ok(result) => {
+              self.client = client_name(object.get("params"));
+              rpc::write(out, &rpc::response(&id, &result))?;
+            }
             Err(error) => rpc::write(out, &rpc::error(&id, rpc::INTERNAL_ERROR, &error))?,
           }
         }
@@ -381,30 +447,20 @@ impl<S: Subagent> Server<'_, S> {
       },
     );
     let done = events.clone();
-    let log = match prepare_log(self.log_dir) {
-      Ok(log) => log,
-      Err(error) => {
-        if let Some(request) = pending.remove(&key) {
-          rpc::write(
-            out,
-            &rpc::response(&request.id, &tool_error(&format!("{error:#}"))),
-          )?;
-        }
-        return Ok(());
-      }
-    };
-    let call = Call {
+    let mut call = Call {
       inputs: cancel_rx,
       sender: cancel_tx,
-      log,
+      client: self.client.clone(),
+      log: None,
+      log_path: None,
       key,
       events: progress_enabled.then(|| events.clone()),
     };
     let subagent = self.subagent.clone();
     workers.push(thread::spawn(move || {
       let result = match tool {
-        ToolCall::Run(input) => run_tool(&subagent, &call, input),
-        ToolCall::ListModels => subagent.list_models(&call),
+        ToolCall::Run(input) => run_tool(&subagent, &mut call, input),
+        ToolCall::ListModels => subagent.list_models(&mut call),
       };
       let key = call.key;
       if let Err(error) = done.send(MainEvent::Done { key, result }) {
@@ -493,6 +549,15 @@ fn cancel_all(pending: &mut HashMap<String, Pending>) {
       eprintln!("subagent-mcp: cancel worker: {error}");
     }
   }
+}
+
+fn client_name(params: Option<&Value>) -> String {
+  params
+    .and_then(|params| params.pointer("/clientInfo/name"))
+    .and_then(Value::as_str)
+    .map(short_text)
+    .filter(|name| !name.is_empty())
+    .unwrap_or_else(|| "unknown".to_owned())
 }
 
 fn initialize_result(
@@ -666,16 +731,12 @@ fn id_key(id: &Value) -> String {
 
 fn run_tool<S: Subagent>(
   subagent: &S,
-  call: &Call,
+  call: &mut Call,
   input: RunInput,
 ) -> Value {
-  let log = &call.log;
   let RunExecution { result, session_id } = subagent.run(call, input);
   match result {
     Ok(text) => {
-      if let Err(error) = append_log(log, &format!("=== RESULT ===\n{text}")) {
-        return tool_error(&format!("{error:#}"));
-      }
       let text = if text.is_empty() {
         format!("({} returned an empty answer)", S::NAME)
       } else {
@@ -687,27 +748,27 @@ fn run_tool<S: Subagent>(
       }
       json!({"content": blocks})
     }
-    Err(RunFailure::Aborted) => {
-      if let Err(error) = append_log(log, "The operation was aborted") {
-        eprintln!("subagent-mcp: log an aborted run: {error:#}");
-      }
-      let mut text = format!("The operation was aborted\nLog: {}", log.display());
-      if let Some(id) = session_id {
-        text = format!("{text}\nsession_id: {id}");
-      }
-      tool_error(&text)
-    }
-    Err(RunFailure::Message(message)) => {
-      if let Err(error) = append_log(log, &message) {
-        return tool_error(&format!("{error:#}"));
-      }
-      let mut text = format!("{message}\nLog: {}", log.display());
-      if let Some(id) = session_id {
-        text = format!("{text}\nsession_id: {id}");
-      }
-      tool_error(&text)
-    }
+    Err(RunFailure::Aborted) => run_error("The operation was aborted", call, session_id),
+    Err(RunFailure::Message(message)) => run_error(&message, call, session_id),
   }
+}
+
+/// A new session that can't be continued is removed, and its log with it.
+fn run_error(
+  message: &str,
+  call: &Call,
+  session_id: Option<String>,
+) -> Value {
+  let mut text = message.to_owned();
+  if let Some(path) = &call.log_path
+    && path.exists()
+  {
+    text = format!("{text}\nLog: {}", path.display());
+  }
+  if let Some(id) = session_id {
+    text = format!("{text}\nsession_id: {id}");
+  }
+  tool_error(&text)
 }
 
 #[cfg(test)]

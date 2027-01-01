@@ -16,6 +16,7 @@ workspace = true
 anyhow.workspace = true
 clap.workspace = true
 dunce.workspace = true
+jiff.workspace = true
 platform-exec.workspace = true
 platform-rpc.workspace = true
 platform-subagent-mcp.workspace = true

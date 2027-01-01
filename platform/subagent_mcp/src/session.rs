@@ -2,6 +2,7 @@ use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::fs::TryLockError;
+use std::io;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -68,7 +69,7 @@ pub fn write_session_meta(
 pub fn create_session_dir(sessions_dir: &Path) -> anyhow::Result<(String, PathBuf)> {
   create_private_dir(sessions_dir)?;
   let mut builder = tempfile::Builder::new();
-  builder.prefix("session-").rand_bytes(12);
+  builder.prefix("").rand_bytes(12);
   #[cfg(unix)]
   {
     use std::os::unix::fs::PermissionsExt;
@@ -120,6 +121,26 @@ pub fn lock_session(
     Ok(()) => Ok(SessionLock(lock)),
     Err(TryLockError::WouldBlock) => Err(format!("session {id} is busy")),
     Err(TryLockError::Error(error)) => Err(format!("lock session {id}: {error}")),
+  }
+}
+
+/// Whether a run holds the session's lock. That holds for no longer than the run's server lives.
+pub fn session_running(dir: &Path) -> anyhow::Result<bool> {
+  let path = dir.join(LOCK_FILE);
+  let lock = match File::open(&path) {
+    Ok(lock) => lock,
+    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+    Err(error) => return Err(error).with_context(|| format!("open {}", path.display())),
+  };
+  match lock.try_lock_shared() {
+    Ok(()) => lock
+      .unlock()
+      .map(|()| false)
+      .with_context(|| format!("unlock {}", path.display())),
+    Err(TryLockError::WouldBlock) => Ok(true),
+    Err(TryLockError::Error(error)) => {
+      Err(error).with_context(|| format!("check the lock {}", path.display()))
+    }
   }
 }
 

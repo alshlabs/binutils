@@ -43,7 +43,7 @@ pub struct SessionMeta {
 pub struct Session {
   pub id: String,
   pub meta: SessionMeta,
-  dir: PathBuf,
+  pub dir: PathBuf,
   created: bool,
   _lock: SessionLock,
 }

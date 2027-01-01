@@ -60,6 +60,16 @@ What the agent asks permission for is allowed. With `read_only` it is rejected, 
 | Variable | |
 | --- | --- |
 | `ACP_MODEL` | The default model. Without it, the agent's own default is used. |
-| `ACP_RUN_DIR` | Where logs and `sessions/<id>/` are stored (default `~/.cache/acp-run`). Log times are UTC. |
+
+## Files
+
+```text
+~/.cache/acp/sessions/<id>/
+  meta.json   the agent's command and session ID, folder, model, read_only setting and task
+  lock        locked while it runs
+  log         what it did
+```
+
+The log holds what started each run, tool calls, text and thinking as the agent sends them, and how the run ended, with times in UTC. Follow it with `tail -f`. When a server starts, it deletes logs that weren't written to for 7 days; the sessions can still be continued.
 
 Conversations are stored by the agent itself. Session folders are never deleted automatically, except a new one that cannot be continued: its first run failed before the prompt was sent, or the agent cannot resume sessions.

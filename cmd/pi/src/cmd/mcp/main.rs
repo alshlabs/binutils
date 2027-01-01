@@ -1,7 +1,7 @@
 //! `pi --mode mcp` is an MCP server over stdio that exposes tools for delegating work to pi:
 //! `run`, `list_models` and `list_sessions`. All of them talk to `pi --mode rpc`.
 //!
-//! `run` creates or resumes a session under `<PI_RUN_DIR>/sessions/<id>/`, starts
+//! `run` creates or resumes a session under `~/.cache/pi/sessions/<id>/`, starts
 //! `pi --mode rpc --session-dir <folder> --session-id <id> --model <model>` in the session's
 //! folder, sends it the prompt, streams progress as MCP progress notifications, closes pi's
 //! stdin once it has settled, and returns pi's final assistant text followed by the session ID.
@@ -12,13 +12,19 @@
 //! used. Sessions are locked while a run is active. A new session whose first run saves no
 //! conversation is removed; other sessions are never deleted automatically.
 //!
+//! Each run appends to the session's `log`: who started it, tool calls, streamed text and
+//! thinking, and how it ended, with times in UTC. A starting server deletes the logs that weren't
+//! written to for 7 days.
+//!
+//! `--list` prints the sessions and whether they are running, which their locks tell. `--tail`
+//! and `--tail-raw` follow the log of a session until its run ends.
+//!
 //! `list_sessions` returns the 20 most recently used and resumable sessions, newest first,
 //! with the seconds since each was last used.
 //! `list_models` asks `pi --mode rpc` for its models and prints them with the thinking levels
 //! each supports and the default model; `pi --list-models` only says whether a model thinks.
 //!
-//! `PI_MODEL` sets the default model (default `prospecta/deepseek-flash`). `PI_RUN_DIR`
-//! sets where logs and sessions are stored (default `~/.cache/pi-run`), with times in UTC.
+//! `PI_MODEL` sets the default model (default `prospecta/deepseek-flash`).
 //!
 //! When the client cancels a call or closes stdin, pi is asked to stop, then killed if it
 //! is still running after a grace period.
@@ -30,7 +36,10 @@ use std::fs::OpenOptions;
 use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
+use std::io::IsTerminal;
 use std::io::Read;
+use std::io::StdoutLock;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -45,9 +54,12 @@ use std::time::Instant;
 use std::time::SystemTime;
 
 use anyhow::Context;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use platform_rpc as rpc;
 use platform_subagent_mcp as subagent_mcp;
 use platform_subagent_mcp::Call;
+use platform_subagent_mcp::DeltaKind;
 use platform_subagent_mcp::Descriptions;
 use platform_subagent_mcp::LoopEnd;
 use platform_subagent_mcp::Process;
@@ -76,6 +88,9 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 
+use super::list::list;
+use super::tail::Styled;
+use super::tail::tail;
 use crate::pi;
 
 const DEFAULT_MODEL: &str = "prospecta/deepseek-flash";
@@ -89,23 +104,77 @@ const RUN_DESCRIPTION: &str = "Delegate a task to the pi coding agent and return
 const LIST_MODELS_DESCRIPTION: &str = "List the models pi can use, with the thinking levels each supports. Pass the first column to run's model parameter and one of the levels to its thinking parameter.";
 const LIST_SESSIONS_DESCRIPTION: &str = "List the 20 most recently used pi subagent sessions, newest first, with their ID, label, cwd, model, read_only setting and last_used_secs_ago. Pass a session's ID to run as session_id to continue it.";
 
-/// Run an MCP server over stdio that lets other agents delegate tasks to pi
+/// Run an MCP server over stdio that lets other agents delegate tasks to pi, or watch its sessions
 #[derive(Debug, clap::Parser)]
 #[command(name = "pi --mode mcp", bin_name = "pi --mode mcp")]
-pub struct PiMcpCommand {}
+#[group(multiple = false)]
+pub struct PiMcpCommand {
+  /// List the sessions of all servers, running ones first
+  #[arg(long)]
+  list: bool,
 
-pub fn main() -> anyhow::Result<()> {
+  /// Follow what a session does until its run ends, in local time and with colors
+  #[arg(long, value_name = "SESSION_ID")]
+  tail: Option<String>,
+
+  /// Like --tail, but print the log as it is stored, in UTC
+  #[arg(long, value_name = "SESSION_ID")]
+  tail_raw: Option<String>,
+}
+
+pub fn main(args: &PiMcpCommand) -> anyhow::Result<()> {
+  let sessions_dir = subagent_mcp::run_dir("pi")?.join("sessions");
+  let mut stdout = io::stdout().lock();
+  let shown = if args.list {
+    list(&sessions_dir, &mut stdout)
+  } else if let Some(id) = &args.tail {
+    tail_styled(&sessions_dir, id, stdout)
+  } else if let Some(id) = &args.tail_raw {
+    tail(&sessions_dir, id, &mut stdout)
+  } else {
+    return serve(sessions_dir, &mut stdout);
+  };
+  match shown {
+    // Such as `--list | head`
+    Err(error)
+      if error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|error| error.kind() == io::ErrorKind::BrokenPipe) =>
+    {
+      Ok(())
+    }
+    shown => shown,
+  }
+}
+
+fn tail_styled(
+  sessions_dir: &Path,
+  id: &str,
+  stdout: StdoutLock,
+) -> anyhow::Result<()> {
+  let colors =
+    stdout.is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+  let timezone = TimeZone::system();
+  let today = timezone.to_datetime(Timestamp::now()).date();
+  let mut out = Styled::new(stdout, colors, timezone, today);
+  tail(sessions_dir, id, &mut out)?;
+  Ok(out.finish()?)
+}
+
+fn serve(
+  sessions_dir: PathBuf,
+  out: &mut impl Write,
+) -> anyhow::Result<()> {
   let model = match std::env::var_os("PI_MODEL") {
     Some(model) => model.to_string_lossy().into_owned(),
     None => DEFAULT_MODEL.to_owned(),
   };
-  let run_dir = subagent_mcp::run_dir("PI_RUN_DIR", "pi-run")?;
   let pi = Pi {
     model,
-    sessions_dir: run_dir.join("sessions"),
+    sessions_dir,
     lib_dir: pi::lib_dir()?,
   };
-  subagent_mcp::serve(&pi, &run_dir, io::stdin(), &mut io::stdout().lock())
+  subagent_mcp::serve(&pi, &pi.sessions_dir, io::stdin(), out)
 }
 
 #[derive(Clone)]
@@ -132,7 +201,7 @@ impl Subagent for Pi {
 
   fn run(
     &self,
-    call: &Call,
+    call: &mut Call,
     input: RunInput,
   ) -> RunExecution {
     execute_run(call, self, &input)
@@ -140,7 +209,7 @@ impl Subagent for Pi {
 
   fn list_models(
     &self,
-    call: &Call,
+    call: &mut Call,
   ) -> Value {
     list_models_worker(&call.inputs, &self.lib_dir, &self.model)
   }
@@ -151,11 +220,11 @@ impl Subagent for Pi {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct SessionMeta {
-  cwd: String,
-  model: String,
-  read_only: bool,
-  label: String,
+pub struct SessionMeta {
+  pub cwd: String,
+  pub model: String,
+  pub read_only: bool,
+  pub label: String,
 }
 
 struct SessionSetup {
@@ -167,7 +236,7 @@ struct SessionSetup {
 }
 
 fn execute_run(
-  call: &Call,
+  call: &mut Call,
   pi: &Pi,
   input: &RunInput,
 ) -> RunExecution {
@@ -190,14 +259,16 @@ fn execute_run(
   let args = pi_args(&id, &dir, &meta, input.thinking.as_deref());
   let mut command = pi::pi_command(&pi.lib_dir);
   command.args(args).current_dir(&meta.cwd);
-  let result = run_pi(call, &mut command, &input.prompt, created.then_some(&id));
+  let result = call.log_run(&dir, |call| {
+    run_pi(call, &mut command, &input.prompt, created.then_some(&id))
+  });
   drop(lock);
   finalize_session(result, id, &dir, created)
 }
 
 /// `new_session` is the id of a session that pi creates, which it warns about.
 fn run_pi(
-  call: &Call,
+  call: &mut Call,
   command: &mut Command,
   prompt: &str,
   new_session: Option<&String>,
@@ -213,7 +284,7 @@ fn run_pi(
   let mut accepted = false;
   let end = subagent_mcp::drive(call, &mut process.child, |event| {
     converse(event, &mut process.commands, &mut accepted, &mut last);
-    note_event(event, &mut last).map_or(Step::Quiet, Step::Note)
+    note_event(event, &mut last)
   });
   match end {
     LoopEnd::Exited(status) => {
@@ -291,7 +362,7 @@ fn session_dir(
   sessions_dir.join(id)
 }
 
-fn find_session_file(
+pub fn find_session_file(
   dir: &Path,
   id: &str,
 ) -> anyhow::Result<Option<PathBuf>> {
@@ -536,14 +607,37 @@ fn converse(
 fn note_event(
   event: &Value,
   last: &mut Option<Value>,
-) -> Option<String> {
-  if event.get("type").and_then(Value::as_str) == Some("message_end")
+) -> Step {
+  let kind = event.get("type").and_then(Value::as_str);
+  if kind == Some("message_end")
     && event.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
     && let Some(message) = event.get("message")
   {
     *last = Some(message.clone());
   }
-  describe(event)
+  match kind {
+    Some("message_update") => delta(event).unwrap_or(Step::Quiet),
+    // The log has these already, as its own start and as streamed text
+    Some("agent_start" | "message_end") => describe(event).map_or(Step::Quiet, Step::Progress),
+    _ => describe(event).map_or(Step::Quiet, Step::Note),
+  }
+}
+
+fn delta(event: &Value) -> Option<Step> {
+  let update = event.get("assistantMessageEvent")?;
+  let (kind, new_message) = match update.get("type")?.as_str()? {
+    "text_start" => (DeltaKind::Text, true),
+    "text_delta" => (DeltaKind::Text, false),
+    "thinking_start" => (DeltaKind::Thinking, true),
+    "thinking_delta" => (DeltaKind::Thinking, false),
+    _ => return None,
+  };
+  let text = update.get("delta").and_then(Value::as_str);
+  Some(Step::Delta {
+    kind,
+    text: text.unwrap_or_default().to_owned(),
+    new_message,
+  })
 }
 
 fn describe(event: &Value) -> Option<String> {
@@ -1177,6 +1271,152 @@ cat > rest
     Ok(())
   }
 
+  /// Streams an answer, and fails when the session is continued.
+  #[cfg(unix)]
+  const LOGGED_RUN: &str = r#"
+dir=
+id=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --session-dir) dir="$2"; shift 2 ;;
+    --session-id) id="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+session="$dir/2026-12-29T00-00-00-000Z_$id.jsonl"
+if [ -e "$session" ]; then
+  echo broken >&2
+  exit 3
+fi
+printf '{"type":"session","version":3,"id":"%s","cwd":"%s"}\n' "$id" "$PWD" > "$session"
+IFS= read -r prompt
+cat <<'JSON'
+{"id":"prompt","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+{"type":"agent_start"}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_start"}}
+{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"secret"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"let me"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" look\nnow"}}
+{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"let me look\nnow"}]}}
+{"type":"tool_execution_start","toolName":"bash","args":{"command":"ls"}}
+{"type":"tool_execution_end","toolName":"bash","isError":true}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"one"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"two"}}
+{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"two"}]}}
+JSON
+printf '{"type":"message","message":{"role":"user","content":"hi"}}\n' >> "$session"
+echo '{"type":"agent_settled"}'
+cat > /dev/null
+"#;
+
+  #[cfg(unix)]
+  #[test]
+  fn logs_a_run_and_its_follow_up() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let lib_dir = fake_pi(dir.path(), LOGGED_RUN)?;
+    let sessions = dir.path().join("run").join("sessions");
+    with_server(
+      lib_dir,
+      &dir.path().join("run"),
+      |reader, mut client_out| {
+        let client = json!({
+          "protocolVersion": "2025-06-18",
+          "capabilities": {},
+          "clientInfo": {"name": "a client", "version": "1"},
+        });
+        rpc::write(&mut client_out, &rpc::request(1, "initialize", &client))?;
+        receive(reader)?;
+        let mut call = json!({
+          "name": "run",
+          "arguments": {"prompt": "hi", "cwd": dir.path()},
+          "_meta": {"progressToken": "t"},
+        });
+        rpc::write(&mut client_out, &rpc::request(2, "tools/call", &call))?;
+        for expected in ["started", "let me look now", "bash: ls", "bash failed"] {
+          let progress = receive(reader)?;
+          let message = progress.pointer("/params/message").and_then(Value::as_str);
+          assert!(
+            message.is_some_and(|message| message.ends_with(&format!("s] {expected}"))),
+            "{progress}"
+          );
+        }
+        let response = receive(reader)?;
+        let id = response
+          .pointer("/result/content/1/text")
+          .and_then(Value::as_str)
+          .and_then(|text| text.strip_prefix("session_id: "))
+          .with_context(|| response.to_string())?
+          .to_owned();
+        call["arguments"]["session_id"] = json!(id);
+        rpc::write(&mut client_out, &rpc::request(3, "tools/call", &call))?;
+        let response = receive(reader)?;
+        let log = subagent_mcp::log_path(&sessions.join(&id));
+        let error = response.to_string();
+        assert!(
+          error.contains(&format!("\\nLog: {}", log.display())),
+          "{error}"
+        );
+        let mut entries = Vec::new();
+        let text = fs::read_to_string(log)?;
+        for line in text.lines() {
+          entries.push(line.split_once("Z ").map_or(line, |(_, entry)| entry));
+        }
+        let started = format!("started by a client (pid {})", std::process::id());
+        assert_eq!(
+          entries,
+          [
+            started.as_str(),
+            "[thinking] secret",
+            "[text] let me look",
+            "  now",
+            "bash: ls",
+            "bash failed",
+            "[text] one",
+            "[text] two",
+            "done",
+            started.as_str(),
+            "failed: pi failed (exit 3): broken",
+          ]
+        );
+        Ok(())
+      },
+    )
+  }
+
+  #[test]
+  fn resumes_a_session_with_the_old_prefix() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let sessions = root.path().join("sessions");
+    let cwd = root.path().join("project");
+    std::fs::create_dir_all(&cwd)?;
+    let cwd_text = cwd.to_string_lossy().into_owned();
+    session_dir_with_jsonl(&sessions, "session-old", &cwd_text, "old")?;
+    let setup = prepare_session(
+      &RunInput {
+        prompt: "x".to_owned(),
+        session_id: Some("session-old".to_owned()),
+        ..RunInput::default()
+      },
+      &sessions,
+      "default",
+    )
+    .map_err(anyhow::Error::msg)?;
+    assert_eq!(setup.id, "session-old");
+    assert!(!setup.created);
+    Ok(())
+  }
+
+  #[test]
+  fn creates_session_ids_without_a_prefix() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (id, _dir) = create_session_dir(&root.path().join("sessions"))?;
+    assert!(!id.starts_with("session-"), "{id}");
+    assert!(valid_session_id(&id), "{id}");
+    Ok(())
+  }
+
   fn session_dir_with_jsonl(
     sessions: &Path,
     id: &str,
@@ -1450,11 +1690,11 @@ cat > rest
       sessions_dir: run_dir.join("sessions"),
       lib_dir,
     };
-    let run_dir = run_dir.to_owned();
+    let sessions_dir = pi.sessions_dir.clone();
     let (server_in, client_out) = io::pipe()?;
     let (client_in, mut server_out) = io::pipe()?;
     let handle =
-      thread::spawn(move || subagent_mcp::serve(&pi, &run_dir, server_in, &mut server_out));
+      thread::spawn(move || subagent_mcp::serve(&pi, &sessions_dir, server_in, &mut server_out));
     let mut reader = BufReader::new(client_in);
     talk(&mut reader, client_out)?;
     match handle.join() {

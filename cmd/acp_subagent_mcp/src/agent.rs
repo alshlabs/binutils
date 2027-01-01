@@ -61,7 +61,7 @@ impl Subagent for Agent {
 
   fn run(
     &self,
-    call: &Call,
+    call: &mut Call,
     input: RunInput,
   ) -> RunExecution {
     let session = match Session::open(self, &input) {
@@ -82,7 +82,7 @@ impl Subagent for Agent {
       prompt: Some(input.prompt),
       state: State::default(),
     };
-    let result = self.converse(call, &mut conversation);
+    let result = call.log_run(&session.dir, |call| self.converse(call, &mut conversation));
     RunExecution {
       result,
       session_id: session.finish(conversation.resumable()),
@@ -91,7 +91,7 @@ impl Subagent for Agent {
 
   fn list_models(
     &self,
-    call: &Call,
+    call: &mut Call,
   ) -> Value {
     let result = resolve_cwd(None).and_then(|cwd| {
       let mut conversation = Conversation {
@@ -121,7 +121,7 @@ impl Agent {
   /// Starts the agent, holds the conversation and closes the agent.
   fn converse(
     &self,
-    call: &Call,
+    call: &mut Call,
     conversation: &mut Conversation,
   ) -> Result<String, RunFailure> {
     let Some((program, args)) = self.command.split_first() else {
@@ -208,11 +208,11 @@ mod tests {
       model: None,
       sessions_dir: dir.path().join("sessions"),
     };
-    let logs = dir.path().join("logs");
+    let sessions = dir.path().join("sessions");
     let (server_in, mut client_out) = io::pipe()?;
     let (client_in, mut server_out) = io::pipe()?;
     let server = thread::spawn(move || {
-      platform_subagent_mcp::serve(&agent, &logs, server_in, &mut server_out)
+      platform_subagent_mcp::serve(&agent, &sessions, server_in, &mut server_out)
     });
     let call = json!({"name": "run", "arguments": {"prompt": "hi", "cwd": dir.path()}});
     rpc::write(&mut client_out, &rpc::request(1, "tools/call", &call))?;
@@ -243,7 +243,7 @@ cat > rest
     )?;
     assert_eq!(result["content"][0]["text"], "done");
     let session = result["content"][1]["text"].as_str().unwrap_or_default();
-    assert!(session.starts_with("session_id: session-"), "{session}");
+    assert!(session.starts_with("session_id: "), "{session}");
     Ok(())
   }
 

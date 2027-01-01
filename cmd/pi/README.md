@@ -57,7 +57,7 @@ claude mcp add pi -- pi --mode mcp
 - Pass `session_id` to `run` to continue a session with its context kept. Its `cwd`, `model` and `read_only` settings are fixed when it is created.
 - `read_only` only lets Pi read and search files, and turns off its MCP servers.
 - `thinking` can change on every run: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Pi uses the nearest level the model supports. Without it, a new session uses Pi's own setting and a continued one the level it last used.
-- Progress is sent as MCP progress notifications and written to a log.
+- Progress is sent as MCP progress notifications and written to the session's log, see [Watching sessions](#watching-sessions).
 - Dialogs of your Pi extensions are cancelled, as there is nobody to answer them.
 - Cancelling a call or closing the server's stdin stops the Pi it started.
 - A new session whose first run saves no conversation is removed. Other sessions are never deleted automatically.
@@ -65,9 +65,37 @@ claude mcp add pi -- pi --mode mcp
 | Variable | |
 | --- | --- |
 | `PI_MODEL` | The default model (default `prospecta/deepseek-flash`). |
-| `PI_RUN_DIR` | Where logs and `sessions/<id>/` are stored (default `~/.cache/pi-run`). Log times are UTC. |
 
-This mode takes no other options. It replaces `pi-subagent-mcp`, and continues its sessions.
+It replaces `pi-subagent-mcp`.
+
+### Watching sessions
+
+Some agents don't show the progress of a task. These commands do, for the sessions of every running server:
+
+```bash
+pi --mode mcp --list                     # the sessions, running ones first
+pi --mode mcp --tail cUPfldVc4WHO        # follow one, in local time and with colors
+pi --mode mcp --tail-raw cUPfldVc4WHO    # the same, as the log is stored
+```
+
+```text
+SESSION       STATUS   LAST ACTIVE  CWD                TASK
+cUPfldVc4WHO  running  3s ago       /home/me/binutils  Write the second half of step 03
+x8Kq21LmPz0a  idle     12m ago      /home/me/other     Review the parser
+```
+
+`--tail` and `--tail-raw` print the log so far, and exit when the session's run ends. `--tail` has no colors if its output isn't a terminal or `NO_COLOR` is set. It removes control characters; `--tail-raw` doesn't. The log holds what started the run, tool calls, text and thinking as Pi writes them, and how the run ended, with times in UTC:
+
+```text
+2027-01-01T03:05:12Z started by claude-code (pid 1049)
+2027-01-01T03:05:13Z [thinking] I should read the brief first
+2027-01-01T03:05:16Z bash: cat brief.md
+2027-01-01T03:05:24Z [text] The queue belongs in server.rs
+  so I'll start there.
+2027-01-01T03:09:40Z done
+```
+
+A successful tool call isn't logged when it ends. Every session has one log, which its later runs append to. When a server starts, it deletes logs that weren't written to for 7 days; the sessions can still be continued.
 
 ## Environment variables
 
@@ -85,7 +113,15 @@ lib/pi          Pi's release: its own pi binary, themes, docs and examples
 lib/acp         the Pi extensions that `pi --mode acp` loads
 ```
 
-Settings, credentials and sessions stay where Pi keeps them, by default `~/.pi/agent`. Sessions of `pi --mode mcp` are in `PI_RUN_DIR`.
+Settings, credentials and sessions stay where Pi keeps them, by default `~/.pi/agent`. Those of `pi --mode mcp` are in `~/.cache/pi`:
+
+```text
+~/.cache/pi/sessions/<id>/
+  meta.json      its folder, model, read_only setting and task
+  lock           locked while it runs
+  log            what it did
+  *_<id>.jsonl   Pi's conversation
+```
 
 On Linux, Pi is a glibc build, so it won't run on musl distributions such as Alpine.
 

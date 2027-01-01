@@ -5,6 +5,8 @@ mod session;
 mod text;
 mod tools;
 
+pub use self::log::DeltaKind;
+pub use self::log::log_path;
 pub use self::log::run_dir;
 pub use self::process::LoopEnd;
 pub use self::process::Process;
@@ -27,6 +29,7 @@ pub use self::session::normalize_cwd;
 pub use self::session::read_session_meta;
 pub use self::session::remove_session_dir;
 pub use self::session::resolve_cwd;
+pub use self::session::session_running;
 pub use self::session::valid_session_id;
 pub use self::session::write_session_meta;
 pub use self::text::short_text;

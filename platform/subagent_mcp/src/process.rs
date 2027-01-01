@@ -19,7 +19,7 @@ use anyhow::Context;
 use platform_rpc as rpc;
 use serde_json::Value;
 
-use crate::log::append_log;
+use crate::log::DeltaKind;
 use crate::server::Call;
 use crate::server::RunFailure;
 use crate::server::WorkerInput;
@@ -97,6 +97,15 @@ pub enum Step {
   Quiet,
   /// Something to log and to report as progress.
   Note(String),
+  /// Something to report as progress only.
+  Progress(String),
+  /// Streamed text, logged only.
+  Delta {
+    kind: DeltaKind,
+    text: String,
+    /// Whether it starts a message rather than continues one.
+    new_message: bool,
+  },
   /// Nothing more is expected from the agent.
   Done,
 }
@@ -111,7 +120,7 @@ pub enum LoopEnd {
 /// Handles the agent's messages with `on_event` and reports progress, until the agent exits,
 /// `on_event` is done or the client cancels. The caller stops an agent that hasn't exited.
 pub fn drive(
-  call: &Call,
+  call: &mut Call,
   child: &mut Child,
   mut on_event: impl FnMut(&Value) -> Step,
 ) -> LoopEnd {
@@ -162,12 +171,27 @@ pub fn drive(
       WorkerInput::Event(event) => match on_event(&event) {
         Step::Quiet => {}
         Step::Note(message) => {
-          if let Err(error) = append_log(&call.log, &message) {
+          if let Err(error) = call.log_entry(&message) {
             return LoopEnd::Failed(format!("{error:#}"));
           }
           current = message;
           if !call.progress(&current) {
             return LoopEnd::Canceled;
+          }
+        }
+        Step::Progress(message) => {
+          current = message;
+          if !call.progress(&current) {
+            return LoopEnd::Canceled;
+          }
+        }
+        Step::Delta {
+          kind,
+          text,
+          new_message,
+        } => {
+          if let Err(error) = call.log_delta(kind, &text, new_message) {
+            return LoopEnd::Failed(format!("{error:#}"));
           }
         }
         Step::Done => return LoopEnd::Done,

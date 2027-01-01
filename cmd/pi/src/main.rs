@@ -39,8 +39,8 @@ fn main() -> anyhow::Result<()> {
     return acp::main(&acp::PiAcpCommand::parse_from(args));
   }
   if let Some(rest) = mode_args(&args, "mcp") {
-    mcp::PiMcpCommand::parse_from(iter::once(OsString::from("pi")).chain(rest));
-    return mcp::main();
+    let args = iter::once(OsString::from("pi")).chain(rest);
+    return mcp::main(&mcp::PiMcpCommand::parse_from(args));
   }
 
   let mut cmd = pi::pi_command(&pi::lib_dir()?);

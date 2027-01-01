@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 
 use platform_rpc as rpc;
+use platform_subagent_mcp::DeltaKind;
 use platform_subagent_mcp::Step;
 use platform_subagent_mcp::short_text;
 use serde_json::Value;
@@ -107,14 +108,14 @@ impl Conversation {
         send(commands, rpc::error(id, rpc::METHOD_NOT_FOUND, &message));
         Step::Quiet
       }
-      (Some("session/update"), None) => self.on_update(event).map_or(Step::Quiet, Step::Note),
+      (Some("session/update"), None) => self.on_update(event).unwrap_or(Step::Quiet),
       (None, Some(id)) => match self.on_response(id.as_u64(), event) {
         Ok(Some((id, method, params))) => {
           let prompted = id == PROMPT;
           self.state.prompted |= prompted;
           send(commands, rpc::request(id, method, &params));
           if prompted {
-            Step::Note("started".to_owned())
+            Step::Progress("started".to_owned())
           } else {
             Step::Quiet
           }
@@ -304,11 +305,11 @@ impl Conversation {
     Ok(lines.join("\n"))
   }
 
-  /// Keeps the agent's last message, and returns progress to report.
+  /// Keeps the agent's last message, and returns what to report.
   fn on_update(
     &mut self,
     event: &Value,
-  ) -> Option<String> {
+  ) -> Option<Step> {
     let params = event.get("params")?;
     // Loading a session replays it, and an agent's own subagents have sessions too
     if !self.state.prompted || params.get("sessionId")?.as_str() != self.session.as_deref() {
@@ -320,14 +321,24 @@ impl Conversation {
       "agent_message_chunk" => {
         let text = update.pointer("/content/text")?.as_str()?;
         let id = update.get("messageId");
-        if state.ended || id != state.message_id.as_ref() {
+        let new_message = state.ended || id != state.message_id.as_ref();
+        if new_message {
           state.text.clear();
           state.ended = false;
           state.message_id = id.cloned();
         }
         state.text.push_str(text);
-        None
+        Some(Step::Delta {
+          kind: DeltaKind::Text,
+          text: text.to_owned(),
+          new_message,
+        })
       }
+      "agent_thought_chunk" => Some(Step::Delta {
+        kind: DeltaKind::Thinking,
+        text: update.pointer("/content/text")?.as_str()?.to_owned(),
+        new_message: false,
+      }),
       "tool_call" | "tool_call_update" => {
         state.ended = true;
         let id = update.get("toolCallId")?.as_str()?;
@@ -339,10 +350,10 @@ impl Conversation {
         let changed = title.filter(|title| known != Some(title));
         if failed {
           let title = changed.as_ref().or(known)?;
-          return Some(format!("{title} failed"));
+          return Some(Step::Note(format!("{title} failed")));
         }
         state.tools.insert(id.to_owned(), changed.clone()?);
-        changed
+        changed.map(Step::Note)
       }
       _ => None,
     }
@@ -464,7 +475,7 @@ mod tests {
       let message = rpc::notification("session/update", &params);
       match self.conversation.on_event(&message, Some(&self.commands)) {
         Step::Note(note) => Some(note),
-        Step::Quiet | Step::Done => None,
+        Step::Quiet | Step::Progress(_) | Step::Delta { .. } | Step::Done => None,
       }
     }
 
@@ -607,6 +618,8 @@ mod tests {
     let failed =
       json!({"sessionUpdate": "tool_call_update", "toolCallId": "1", "status": "failed"});
     assert_eq!(agent.update(&failed), Some("ls failed".to_owned()));
+    let thought = json!({"sessionUpdate": "agent_thought_chunk", "messageId": "t", "content": {"type": "text", "text": "hm"}});
+    assert_eq!(agent.update(&thought), None);
     agent.say("all ");
     agent.say("done");
     agent.answer(PROMPT, &json!({"stopReason": "end_turn"}));
