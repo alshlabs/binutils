@@ -165,13 +165,16 @@ pub fn diffs(
 }
 
 /// `Some(Null)` for a new file, `Some(text)` for a small text file, `None` when no diff
-/// can be shown (too large, binary or unreadable).
+/// can be shown (too large, binary, not a regular file or unreadable).
 fn old_text(path: &Path) -> Option<Value> {
-  let file = match std::fs::File::open(path) {
-    Ok(file) => file,
+  // Opening a named pipe blocks until something writes to it, so check the type first.
+  match std::fs::metadata(path) {
+    Ok(meta) if !meta.is_file() => return None,
+    Ok(_) => {}
     Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Value::Null),
     Err(_) => return None,
-  };
+  }
+  let file = std::fs::File::open(path).ok()?;
   let mut bytes = Vec::new();
   file.take(DIFF_LIMIT + 1).read_to_end(&mut bytes).ok()?;
   if u64::try_from(bytes.len()).ok()? > DIFF_LIMIT || bytes.contains(&0) {
@@ -281,6 +284,23 @@ mod tests {
     assert_eq!(write("new.txt")[0]["newText"], "after");
     assert_eq!(write("big.txt"), Vec::<Value>::new());
     assert_eq!(write("bin"), Vec::<Value>::new());
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn write_diffs_skip_pipes() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let status = std::process::Command::new("mkfifo")
+      .arg(dir.path().join("pipe"))
+      .status()?;
+    anyhow::ensure!(status.success(), "mkfifo failed");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cwd = dir.path().to_path_buf();
+    let args = json!({"path": "pipe", "content": "after"});
+    std::thread::spawn(move || tx.send(diffs("write", &args, &cwd)));
+    let out = rx.recv_timeout(std::time::Duration::from_secs(5))?;
+    assert_eq!(out, Vec::<Value>::new());
     Ok(())
   }
 }
