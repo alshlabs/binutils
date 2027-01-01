@@ -435,10 +435,10 @@ impl SubagentDialog {
   }
 }
 
-struct Agent {
+struct Agent<W = io::Stdout> {
   lib_dir: PathBuf,
   events: Sender<Event>,
-  out: io::Stdout,
+  out: W,
   /// Set once writing to the editor fails; the main loop then stops.
   out_error: Option<io::Error>,
   sessions: HashMap<String, Session>,
@@ -453,13 +453,13 @@ struct Agent {
   subagents: bool,
 }
 
-impl Agent {
+impl<W: io::Write> Agent<W> {
   fn write(
     &mut self,
     msg: &Value,
   ) {
     if self.out_error.is_none()
-      && let Err(e) = rpc::write(&mut self.out.lock(), msg)
+      && let Err(e) = rpc::write(&mut self.out, msg)
     {
       self.out_error = Some(e);
     }
@@ -1096,7 +1096,7 @@ impl Agent {
     let prompt = session.prompt.take();
     let is_child = session.parent.is_some();
     let work = session.work.take();
-    session.tools.clear();
+    self.fail_tools(sid);
     let message = format!("pi exited ({status}); the next prompt restarts it");
     eprintln!("pi acp: {message}");
     self.fail_pending(sid, &message);
@@ -1150,7 +1150,24 @@ impl Agent {
     session.prompt = None;
     session.cancelled = false;
     session.last_assistant = None;
-    session.tools.clear();
+    self.fail_tools(child);
+  }
+
+  /// Reports every tool call of a session as failed, as its pi will not finish them.
+  fn fail_tools(
+    &mut self,
+    sid: &str,
+  ) {
+    let Some(session) = self.sessions.get_mut(sid) else {
+      return;
+    };
+    let tools = std::mem::take(&mut session.tools);
+    for id in tools.into_keys() {
+      self.update(
+        sid,
+        &json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "failed"}),
+      );
+    }
   }
 
   fn finish_child_stopped(
@@ -1679,7 +1696,7 @@ impl Agent {
     ui_id: &Value,
     payload: &str,
   ) {
-    let refuse = |this: &mut Agent, message: &str| {
+    let refuse = |this: &mut Agent<W>, message: &str| {
       this.send_pi(
         sid,
         &subagent_response(ui_id, &json!({"ok": false, "error": message})),
@@ -1915,5 +1932,95 @@ mod tests {
     let meta = initialize(&json!({"clientCapabilities": {"_meta": {"terminal-auth": true}}}));
     assert!(meta["authMethods"][0]["_meta"]["terminal-auth"]["command"].is_string());
     assert_eq!(meta["authMethods"][0].get("type"), None);
+  }
+
+  fn test_agent() -> (Agent<Vec<u8>>, mpsc::Receiver<Event>) {
+    let (events, inbox) = mpsc::channel();
+    let agent = Agent {
+      lib_dir: PathBuf::new(),
+      events,
+      out: Vec::new(),
+      out_error: None,
+      sessions: HashMap::new(),
+      pi_pending: HashMap::new(),
+      requests: HashMap::new(),
+      next_id: 0,
+      elicitation: false,
+      subagents: false,
+    };
+    (agent, inbox)
+  }
+
+  fn sent(agent: &Agent<Vec<u8>>) -> anyhow::Result<Vec<Value>> {
+    String::from_utf8_lossy(&agent.out)
+      .lines()
+      .map(|line| serde_json::from_str(line).map_err(anyhow::Error::from))
+      .collect()
+  }
+
+  fn running_tool() -> Tool {
+    Tool {
+      call: json!({"toolCallId": "call"}),
+      name: "bash".to_owned(),
+      diffs: Vec::new(),
+      session: None,
+    }
+  }
+
+  #[test]
+  fn failed_tools_are_reported_before_the_prompt_error() -> anyhow::Result<()> {
+    let (mut agent, _inbox) = test_agent();
+    let mut session = Session::new(PathBuf::new(), Vec::new(), None, None, false);
+    session.generation = 7;
+    session.prompt = Some(json!(3));
+    session.tools.insert("call".to_owned(), running_tool());
+    agent.sessions.insert("root".to_owned(), session);
+
+    agent.on_pi_exited("root", 7);
+
+    let messages = sent(&agent)?;
+    let failed = messages
+      .iter()
+      .position(|m| m["params"]["update"]["status"] == "failed")
+      .context("no failed tool update")?;
+    assert_eq!(messages[failed]["params"]["sessionId"], "root");
+    assert_eq!(messages[failed]["params"]["update"]["toolCallId"], "call");
+    let reply = messages
+      .iter()
+      .position(|m| m["id"] == 3 && m.get("error").is_some())
+      .context("no error reply to the prompt")?;
+    assert!(failed < reply);
+    Ok(())
+  }
+
+  #[test]
+  fn failed_tools_of_a_stopped_subagent_are_reported_before_its_idle_state() -> anyhow::Result<()> {
+    let (mut agent, _inbox) = test_agent();
+    let parent = Session::new(PathBuf::new(), Vec::new(), None, None, true);
+    let mut child = Session::child(&parent, "root", None);
+    child.work = Some(session::Work {
+      parent: "root".to_owned(),
+      ui_id: json!(9),
+      task: "task".to_owned(),
+    });
+    child.tools.insert("call".to_owned(), running_tool());
+    agent.sessions.insert("root".to_owned(), parent);
+    agent.sessions.insert("root.sub1".to_owned(), child);
+
+    agent.fail_subagent("root.sub1", "stopped");
+
+    let messages = sent(&agent)?;
+    let failed = messages
+      .iter()
+      .position(|m| m["params"]["update"]["status"] == "failed")
+      .context("no failed tool update")?;
+    assert_eq!(messages[failed]["params"]["sessionId"], "root.sub1");
+    let idle = messages
+      .iter()
+      .position(|m| m["params"]["update"]["sessionUpdate"] == "subagent_update")
+      .context("no idle state")?;
+    assert_eq!(messages[idle]["params"]["sessionId"], "root");
+    assert!(failed < idle);
+    Ok(())
   }
 }
