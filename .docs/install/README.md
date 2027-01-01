@@ -103,7 +103,7 @@ just build x86_64-unknown-linux-musl git-ai rrm
 
 ### Releases
 
-A merge to `main` releases every binary that changed: `.github/workflows/release.yaml` builds it, publishes the contents of its `target/out/<name>` as `<name>-<os>-<arch>.tar.gz` in the release `<name>-v<version>`, and moves `<name>-latest` to it.
+A merge to `main` releases every binary that changed: `.github/workflows/release.yaml` builds it, publishes the contents of its `target/out/<name>` as `<name>-<os>-<arch>.tar.gz` in the release `<name>-v<version>`, and moves `<name>-latest` to it. It then starts the workflow of [alshdavid/packages](https://github.com/alshdavid/packages) that updates the apt, dnf, brew and scoop packages, using the `PACKAGES_DISPATCH_TOKEN` secret.
 
 Versions come from the release tags. The source says `0.0.0-local`, and the workflow replaces that with the patch version after the binary's newest `<name>-v*` tag. For a minor or major release, set the version to start from in `cmd/<name>/Cargo.toml` (the folder is in snake_case, e.g. `cmd/git_ai`): `0.1.0-local` releases `0.1.0`, then `0.1.1`.
 
