@@ -76,6 +76,7 @@ Some agents don't show the progress of a task. These commands do, for the sessio
 pi --mode mcp --list                          # the sessions, running ones first
 pi --mode mcp --tail 1049_cUPfldVc4WHO        # follow one, in local time and with colors
 pi --mode mcp --tail-raw 1049_cUPfldVc4WHO    # the same, as the log is stored
+pi --mode mcp --tidy                          # delete the sessions that aren't running
 ```
 
 ```text
@@ -110,6 +111,8 @@ Running sessions come first, and both parts are sorted by ID. An ID starts with 
 After a response, and at most every 10 seconds, `tokens` shows what the run used so far: output tokens with thinking, the time from each request to the end of its response, and the speed from both. `context` is the current size of the context and the model's limit. Every run that got a response ends with a summary; its `overall` speed includes the time of tools.
 
 A successful tool call isn't logged when it ends. Every session has one log, which its later runs append to. When a server starts, it deletes logs that weren't written to for 7 days; the sessions can still be continued.
+
+`--tidy` deletes every session that isn't running, of all servers, with its conversation and log. It doesn't ask first, and agents can't continue those sessions afterwards.
 
 ## Environment variables
 
