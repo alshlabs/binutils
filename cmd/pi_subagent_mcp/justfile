@@ -1,3 +1,0 @@
-bin := "pi-subagent-mcp"
-
-import '../common.just'

@@ -2,13 +2,14 @@
 
 [Pi](https://pi.dev), a coding agent for the terminal, started with its update check turned off. The wrapper downloads nothing when it runs.
 
-Every argument is forwarded to Pi, except for `--mode acp`, a mode that the wrapper adds:
+Every argument is forwarded to Pi, except for `--mode acp` and `--mode mcp`, modes that the wrapper adds:
 
 ```bash
 pi
 pi -p "task"
 pi --mode json "task"
 pi --mode acp     # an ACP agent over stdio, for editors
+pi --mode mcp     # an MCP server over stdio, for other agents
 ```
 
 ## Editors (ACP)
@@ -33,9 +34,38 @@ pi --mode acp     # an ACP agent over stdio, for editors
 - In editors that support subagents, the model can delegate to up to 4 running subagent sessions per session, one level deep. They show as child sessions, inherit the parent's mode and MCP servers, and are not listed by `session/list`.
 - Log in once in a terminal (`pi`, then `/login`). Editors that support terminal login run `pi --mode acp --login` for you.
 
-The only other option in this mode is `--login`; Pi's own options are rejected. `pi --help` is Pi's, so it doesn't list `acp`; `pi --mode acp --help` does.
+The only other option in this mode is `--login`; Pi's own options are rejected. `pi --help` is Pi's, so it doesn't list the modes added here; `pi --mode acp --help` and `pi --mode mcp --help` do.
 
 Not supported yet: forking from an earlier message, the editor's system prompt, plans, and the editor's file system and terminal.
+
+## Other agents (MCP)
+
+`pi --mode mcp` is an MCP server that lets other agents delegate tasks to Pi. For example, in Claude Code:
+
+```bash
+claude mcp add pi -- pi --mode mcp
+```
+
+| Tool | |
+| --- | --- |
+| `run` | Gives Pi a task and returns its final answer and a session ID. |
+| `list_models` | Lists the models Pi can use, with the thinking levels each supports. |
+| `list_sessions` | Lists the 20 most recently used sessions, newest first. |
+
+- Pass `session_id` to `run` to continue a session with its context kept. Its `cwd`, `model` and `read_only` settings are fixed when it is created.
+- `read_only` only lets Pi read and search files, and turns off its MCP servers.
+- `thinking` can change on every run: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Pi uses the nearest level the model supports. Without it, a new session uses Pi's own setting and a continued one the level it last used.
+- Progress is sent as MCP progress notifications and written to a log.
+- Dialogs of your Pi extensions are cancelled, as there is nobody to answer them.
+- Cancelling a call or closing the server's stdin stops the Pi it started.
+- A new session whose first run saves no conversation is removed. Other sessions are never deleted automatically.
+
+| Variable | |
+| --- | --- |
+| `PI_MODEL` | The default model (default `prospecta/deepseek-flash`). |
+| `PI_RUN_DIR` | Where logs and `sessions/<id>/` are stored (default `~/.cache/pi-run`). Log times are UTC. |
+
+This mode takes no other options. It replaces `pi-subagent-mcp`, and continues its sessions.
 
 ## Environment variables
 
@@ -53,7 +83,7 @@ lib/pi          Pi's release: its own pi binary, themes, docs and examples
 lib/acp         the Pi extensions that `pi --mode acp` loads
 ```
 
-Settings, credentials and sessions stay where Pi keeps them, by default `~/.pi/agent`.
+Settings, credentials and sessions stay where Pi keeps them, by default `~/.pi/agent`. Sessions of `pi --mode mcp` are in `PI_RUN_DIR`.
 
 On Linux, Pi is a glibc build, so it won't run on musl distributions such as Alpine.
 

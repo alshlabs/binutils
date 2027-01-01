@@ -53,7 +53,7 @@ What the agent asks permission for is allowed. With `read_only` it is rejected, 
 { "permission": { "edit": "ask", "bash": "ask" } }
 ```
 
-`pi --mode acp` never asks. Use [`pi-subagent-mcp`](../pi_subagent_mcp/README.md) for a read-only Pi.
+`pi --mode acp` never asks. Use [`pi --mode mcp`](../pi/README.md#other-agents-mcp) for a read-only Pi.
 
 ## Environment
 

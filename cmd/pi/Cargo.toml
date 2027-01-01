@@ -18,6 +18,8 @@ clap.workspace = true
 dunce.workspace = true
 platform-exec.workspace = true
 platform-rpc.workspace = true
+platform-subagent-mcp.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

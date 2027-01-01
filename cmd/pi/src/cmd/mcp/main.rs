@@ -1,10 +1,5 @@
-//! `pi-subagent-mcp` is an MCP server over stdio that exposes tools for delegating
-//! work to `pi`: `run`, `list_models` and `list_sessions`.
-//!
-//! All tools talk to `pi --mode rpc`, using the `pi` installed next to this binary (`pi`, or
-//! `pi/bin/pi` from its release archive), not whichever `pi` is on `PATH`.
-//!
-//! `self-update [--check]` updates this binary itself.
+//! `pi --mode mcp` is an MCP server over stdio that exposes tools for delegating work to pi:
+//! `run`, `list_models` and `list_sessions`. All of them talk to `pi --mode rpc`.
 //!
 //! `run` creates or resumes a session under `<PI_RUN_DIR>/sessions/<id>/`, starts
 //! `pi --mode rpc --session-dir <folder> --session-id <id> --model <model>` in the session's
@@ -50,9 +45,7 @@ use std::time::Instant;
 use std::time::SystemTime;
 
 use anyhow::Context;
-use clap::Parser;
 use platform_rpc as rpc;
-use platform_self_update::SelfUpdateCommand;
 use platform_subagent_mcp as subagent_mcp;
 use platform_subagent_mcp::Call;
 use platform_subagent_mcp::Descriptions;
@@ -83,6 +76,8 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::pi;
+
 const DEFAULT_MODEL: &str = "prospecta/deepseek-flash";
 const PROMPT_ID: &str = "prompt";
 const LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(30);
@@ -94,22 +89,12 @@ const RUN_DESCRIPTION: &str = "Delegate a task to the pi coding agent and return
 const LIST_MODELS_DESCRIPTION: &str = "List the models pi can use, with the thinking levels each supports. Pass the first column to run's model parameter and one of the levels to its thinking parameter.";
 const LIST_SESSIONS_DESCRIPTION: &str = "List the 20 most recently used pi subagent sessions, newest first, with their ID, label, cwd, model, read_only setting and last_used_secs_ago. Pass a session's ID to run as session_id to continue it.";
 
+/// Run an MCP server over stdio that lets other agents delegate tasks to pi
 #[derive(Debug, clap::Parser)]
-pub struct PiSubagentMcpCommand {
-  #[command(subcommand)]
-  command: Option<PiSubagentMcpSubcommand>,
-}
+#[command(name = "pi --mode mcp", bin_name = "pi --mode mcp")]
+pub struct PiMcpCommand {}
 
-#[derive(Debug, clap::Subcommand)]
-enum PiSubagentMcpSubcommand {
-  /// Update this binary itself
-  SelfUpdate(SelfUpdateCommand),
-}
-
-fn main() -> anyhow::Result<()> {
-  if let Some(PiSubagentMcpSubcommand::SelfUpdate(args)) = PiSubagentMcpCommand::parse().command {
-    return platform_self_update::main(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"), &args);
-  }
+pub fn main() -> anyhow::Result<()> {
   let model = match std::env::var_os("PI_MODEL") {
     Some(model) => model.to_string_lossy().into_owned(),
     None => DEFAULT_MODEL.to_owned(),
@@ -118,7 +103,7 @@ fn main() -> anyhow::Result<()> {
   let pi = Pi {
     model,
     sessions_dir: run_dir.join("sessions"),
-    program: sibling_pi()?,
+    lib_dir: pi::lib_dir()?,
   };
   subagent_mcp::serve(&pi, &run_dir, io::stdin(), &mut io::stdout().lock())
 }
@@ -127,7 +112,7 @@ fn main() -> anyhow::Result<()> {
 struct Pi {
   model: String,
   sessions_dir: PathBuf,
-  program: PathBuf,
+  lib_dir: PathBuf,
 }
 
 impl Subagent for Pi {
@@ -157,35 +142,12 @@ impl Subagent for Pi {
     &self,
     call: &Call,
   ) -> Value {
-    list_models_worker(&call.inputs, &self.program, &self.model)
+    list_models_worker(&call.inputs, &self.lib_dir, &self.model)
   }
 
   fn list_sessions(&self) -> Value {
     list_sessions_worker(&self.sessions_dir)
   }
-}
-
-fn sibling_pi() -> anyhow::Result<PathBuf> {
-  let exe = std::env::current_exe().context("find this executable")?;
-  let exe = dunce::canonicalize(&exe).with_context(|| format!("resolve {}", exe.display()))?;
-  let dir = exe
-    .parent()
-    .with_context(|| format!("no folder for {}", exe.display()))?;
-  find_pi(dir)
-}
-
-fn find_pi(dir: &Path) -> anyhow::Result<PathBuf> {
-  let name = format!("pi{}", std::env::consts::EXE_SUFFIX);
-  let installed = dir.join("pi").join("bin").join(&name);
-  for pi in [dir.join(&name), installed.clone()] {
-    if pi.is_file() {
-      return Ok(pi);
-    }
-  }
-  anyhow::bail!(
-    "{} is missing, install pi next to pi-subagent-mcp",
-    installed.display()
-  )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,7 +188,7 @@ fn execute_run(
     created,
   } = setup;
   let args = pi_args(&id, &dir, &meta, input.thinking.as_deref());
-  let mut command = Command::new(&pi.program);
+  let mut command = pi::pi_command(&pi.lib_dir);
   command.args(args).current_dir(&meta.cwd);
   let result = run_pi(call, &mut command, &input.prompt, created.then_some(&id));
   drop(lock);
@@ -245,7 +207,7 @@ fn run_pi(
   if let Some(commands) = &process.commands
     && let Err(error) = commands.send(prompt)
   {
-    eprintln!("pi_subagent_mcp: send the prompt to pi: {error}");
+    eprintln!("pi mcp: send the prompt to pi: {error}");
   }
   let mut last = None;
   let mut accepted = false;
@@ -282,7 +244,7 @@ fn finalize_session(
   let saved = match saved_conversation(dir, &id) {
     Ok(saved) => Some(saved),
     Err(error) => {
-      eprintln!("pi_subagent_mcp: check session {id}: {error:#}");
+      eprintln!("pi mcp: check session {id}: {error:#}");
       None
     }
   };
@@ -298,7 +260,7 @@ fn finalize_session(
   if result.is_ok()
     && let Err(error) = touch_last_used(dir, &id)
   {
-    eprintln!("pi_subagent_mcp: update last-used time for {id}: {error:#}");
+    eprintln!("pi mcp: update last-used time for {id}: {error:#}");
   }
   RunExecution {
     result,
@@ -564,7 +526,7 @@ fn converse(
       if let Some(commands) = commands
         && let Err(error) = commands.send(answer)
       {
-        eprintln!("pi_subagent_mcp: cancel a dialog of pi: {error}");
+        eprintln!("pi mcp: cancel a dialog of pi: {error}");
       }
     }
     _ => {}
@@ -710,10 +672,10 @@ fn finish_run(
 
 fn list_models_worker(
   rx: &Receiver<WorkerInput>,
-  pi: &Path,
+  lib_dir: &Path,
   model: &str,
 ) -> Value {
-  let mut command = Command::new(pi);
+  let mut command = pi::pi_command(lib_dir);
   command
     .args(["--mode", "rpc", "--no-session", "--no-mcp"])
     .stdin(Stdio::piped())
@@ -894,67 +856,64 @@ fn list_sessions_worker(sessions_dir: &Path) -> Value {
     let entry = match entry {
       Ok(entry) => entry,
       Err(error) => {
-        eprintln!("pi_subagent_mcp: skip unreadable sessions entry: {error}");
+        eprintln!("pi mcp: skip unreadable sessions entry: {error}");
         continue;
       }
     };
     let name = entry.file_name();
     let Some(id) = name.to_str() else {
-      eprintln!(
-        "pi_subagent_mcp: skip non-UTF-8 session folder {}",
-        name.display()
-      );
+      eprintln!("pi mcp: skip non-UTF-8 session folder {}", name.display());
       continue;
     };
     if !valid_session_id(id) {
-      eprintln!("pi_subagent_mcp: skip invalid session folder {id:?}");
+      eprintln!("pi mcp: skip invalid session folder {id:?}");
       continue;
     }
     let dir = entry.path();
     let meta: SessionMeta = match read_session_meta(&dir) {
       Ok(meta) => meta,
       Err(error) => {
-        eprintln!("pi_subagent_mcp: skip session {id}: {error:#}");
+        eprintln!("pi mcp: skip session {id}: {error:#}");
         continue;
       }
     };
     let jsonl = match find_session_file(&dir, id) {
       Ok(Some(path)) => path,
       Ok(None) => {
-        eprintln!("pi_subagent_mcp: skip session {id}: session {id} has no saved pi conversation");
+        eprintln!("pi mcp: skip session {id}: session {id} has no saved pi conversation");
         continue;
       }
       Err(error) => {
-        eprintln!("pi_subagent_mcp: skip session {id}: {error:#}");
+        eprintln!("pi mcp: skip session {id}: {error:#}");
         continue;
       }
     };
     match has_saved_conversation(&jsonl) {
       Ok(true) => {}
       Ok(false) => {
-        eprintln!("pi_subagent_mcp: skip session {id}: no saved pi conversation");
+        eprintln!("pi mcp: skip session {id}: no saved pi conversation");
         continue;
       }
       Err(error) => {
-        eprintln!("pi_subagent_mcp: skip session {id}: {error:#}");
+        eprintln!("pi mcp: skip session {id}: {error:#}");
         continue;
       }
     }
     let header_cwd = match read_session_header_cwd(&jsonl, id) {
       Ok(cwd) => cwd,
       Err(error) => {
-        eprintln!("pi_subagent_mcp: skip session {id}: {error:#}");
+        eprintln!("pi mcp: skip session {id}: {error:#}");
         continue;
       }
     };
     if header_cwd != meta.cwd {
-      eprintln!("pi_subagent_mcp: skip session {id}: cwd does not match its metadata");
+      eprintln!("pi mcp: skip session {id}: cwd does not match its metadata");
       continue;
     }
     let modified = match fs::metadata(&jsonl).and_then(|meta| meta.modified()) {
       Ok(modified) => modified,
       Err(error) => {
-        eprintln!("pi_subagent_mcp: skip session {id}: {error}");
+        eprintln!("pi mcp: skip session {id}: {error}");
         continue;
       }
     };
@@ -1079,22 +1038,6 @@ mod tests {
     assert_eq!(respond(other), (false, None));
   }
 
-  #[test]
-  fn finds_pi_as_a_file_or_in_its_install_folder() -> anyhow::Result<()> {
-    let name = format!("pi{}", std::env::consts::EXE_SUFFIX);
-    let dir = tempfile::tempdir()?;
-    let bin = dir.path().join("pi").join("bin");
-    std::fs::create_dir_all(&bin)?;
-    assert!(find_pi(dir.path()).is_err());
-    std::fs::write(bin.join(&name), "")?;
-    assert_eq!(find_pi(dir.path())?, bin.join(&name));
-
-    let dir = tempfile::tempdir()?;
-    std::fs::write(dir.path().join(&name), "")?;
-    assert_eq!(find_pi(dir.path())?, dir.path().join(&name));
-    Ok(())
-  }
-
   #[cfg(unix)]
   fn passing_status() -> anyhow::Result<ExitStatus> {
     Ok(Command::new("true").status()?)
@@ -1105,22 +1048,24 @@ mod tests {
     Ok(Command::new("cmd").args(["/C", "exit 0"]).status()?)
   }
 
-  /// Writes an executable script. `install` does the writing: a process another test starts
-  /// could inherit our open file, and running the script would fail with "text file busy".
+  /// Writes an executable script as the pi of the returned `lib` folder. `install` does the
+  /// writing: a process another test starts could inherit our open file, and running the
+  /// script would fail with "text file busy".
   #[cfg(unix)]
   fn fake_pi(
     dir: &Path,
     script: &str,
   ) -> anyhow::Result<PathBuf> {
     let source = dir.join("fake-pi.sh");
-    let pi = dir.join("fake-pi");
+    let pi = dir.join("pi").join("pi");
+    std::fs::create_dir_all(dir.join("pi"))?;
     std::fs::write(&source, format!("#!/bin/sh\n{script}"))?;
     let status = Command::new("install")
       .args(["-m", "755"])
       .args([&source, &pi])
       .status()?;
     anyhow::ensure!(status.success(), "install the fake pi: {status}");
-    Ok(pi)
+    Ok(dir.to_owned())
   }
 
   /// Runs a `run` tool call against a fake pi script in the run's `cwd`.
@@ -1131,16 +1076,20 @@ mod tests {
     talk: impl FnOnce(&mut dyn BufRead, io::PipeWriter) -> anyhow::Result<()>,
   ) -> anyhow::Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
-    let pi = fake_pi(dir.path(), script)?;
+    let lib_dir = fake_pi(dir.path(), script)?;
     let call = json!({
       "name": "run",
       "arguments": {"prompt": prompt, "cwd": dir.path(), "thinking": "low"},
       "_meta": {"progressToken": "t"},
     });
-    with_server(pi, &dir.path().join("logs"), |reader, mut client_out| {
-      rpc::write(&mut client_out, &rpc::request(1, "tools/call", &call))?;
-      talk(reader, client_out)
-    })?;
+    with_server(
+      lib_dir,
+      &dir.path().join("logs"),
+      |reader, mut client_out| {
+        rpc::write(&mut client_out, &rpc::request(1, "tools/call", &call))?;
+        talk(reader, client_out)
+      },
+    )?;
     Ok(dir)
   }
 
@@ -1489,17 +1438,17 @@ cat > rest
     Ok(())
   }
 
-  /// Runs the MCP server over pipes with the given `pi` executable and run dir.
+  /// Runs the MCP server over pipes with the pi in the given `lib` folder and run dir.
   #[cfg(unix)]
   fn with_server(
-    pi: PathBuf,
+    lib_dir: PathBuf,
     run_dir: &Path,
     talk: impl FnOnce(&mut dyn BufRead, io::PipeWriter) -> anyhow::Result<()>,
   ) -> anyhow::Result<()> {
     let pi = Pi {
       model: "p/m".to_owned(),
       sessions_dir: run_dir.join("sessions"),
-      program: pi,
+      lib_dir,
     };
     let run_dir = run_dir.to_owned();
     let (server_in, client_out) = io::pipe()?;
@@ -1579,8 +1528,8 @@ printf "Warning: No project session found with id '%s'; creating a new session w
 printf 'real error\n' >&2
 exit 1
 "#;
-    let pi = fake_pi(&project, script)?;
-    with_server(pi, &run_dir, |reader, mut client_out| {
+    let lib_dir = fake_pi(&project, script)?;
+    with_server(lib_dir, &run_dir, |reader, mut client_out| {
       let call = json!({
         "name": "run",
         "arguments": {"prompt": "task", "cwd": cwd},
@@ -1605,8 +1554,8 @@ exit 1
     let sessions = run_dir.join("sessions");
     let existing = session_dir_with_jsonl(&sessions, "existing", &cwd, "x")?;
     let resume_script = "printf '%s\\n' \"Warning: No project session found with id 'existing'; creating a new session with that id.\" >&2\nexit 1\n";
-    let pi = fake_pi(&project, resume_script)?;
-    with_server(pi, &run_dir, |reader, mut client_out| {
+    let lib_dir = fake_pi(&project, resume_script)?;
+    with_server(lib_dir, &run_dir, |reader, mut client_out| {
       let call = json!({
         "name": "run",
         "arguments": {"prompt": "task", "session_id": "existing"},

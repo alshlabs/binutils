@@ -62,7 +62,6 @@ Windows, multi-user and uninstall: [`.docs/install`](.docs/install/README.md).
 | `cargo-xfmt` | Runs `cargo fmt` with unstable options on stable Rust | [`cmd/cargo_xfmt`](cmd/cargo_xfmt/README.md) |
 | `flatdir` | Moves every file in a folder tree to its top level | [`cmd/flatdir`](cmd/flatdir/README.md) |
 | `git-ai` | Writes commit messages and pull requests with a model | [`cmd/git_ai`](cmd/git_ai/README.md) |
-| `pi-subagent-mcp` | MCP server that delegates tasks to `pi` | [`cmd/pi_subagent_mcp`](cmd/pi_subagent_mcp/README.md) |
 | `procplot` | Records a command's resource usage as CSV | [`cmd/procplot`](cmd/procplot/README.md) |
 | `rrm` | Finds and removes files and folders by name | [`cmd/rrm`](cmd/rrm/README.md) |
 | `sail-proxy-rs` | OpenAI Chat Completions proxy for Sail Research | [`cmd/sail_proxy_rs`](cmd/sail_proxy_rs/README.md) |

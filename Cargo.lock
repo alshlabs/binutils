@@ -1946,19 +1946,6 @@ dependencies = [
  "dunce",
  "platform-exec",
  "platform-rpc",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "pi-subagent-mcp"
-version = "0.0.0-local"
-dependencies = [
- "anyhow",
- "clap",
- "dunce",
- "platform-rpc",
- "platform-self-update",
  "platform-subagent-mcp",
  "serde",
  "serde_json",
