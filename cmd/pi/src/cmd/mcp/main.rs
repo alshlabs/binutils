@@ -1454,10 +1454,10 @@ cat > /dev/null
   }
 
   #[test]
-  fn creates_session_ids_without_a_prefix() -> anyhow::Result<()> {
+  fn starts_session_ids_with_the_pid_of_the_server() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let (id, _dir) = create_session_dir(&root.path().join("sessions"))?;
-    assert!(!id.starts_with("session-"), "{id}");
+    assert!(id.starts_with(&format!("{}_", std::process::id())), "{id}");
     assert!(valid_session_id(&id), "{id}");
     Ok(())
   }

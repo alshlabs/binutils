@@ -13,7 +13,7 @@ The parts shared by MCP servers over stdio that delegate tasks to an agent proce
 - `Process`: an agent that reads and writes one JSON message per line. `finish` returns the stderr of one that exited, and `close` ends one that hasn't.
 - `drive(call, child, on_event)`: passes the agent's messages to `on_event`, which returns `Step`s, until a `LoopEnd`. `Step::Note` is logged and sent as progress, `Step::Log` only logged, `Step::Progress` only sent, and `Step::Delta` (streamed text of a `DeltaKind`) only logged. `WorkerInput` is what arrives in `Call::inputs`.
 - `stop_child(child)` and `collect_output(handle)`: for agent processes started without `Process`.
-- `create_session_dir`, `remove_session_dir`, `valid_session_id`, `lock_session` (until its `SessionLock` is dropped), `session_running`, `read_session_meta` and `write_session_meta`: session folders.
+- `create_session_dir`, `remove_session_dir`, `valid_session_id`, `lock_session` (until its `SessionLock` is dropped), `session_running`, `read_session_meta` and `write_session_meta`: session folders. Session IDs are `<server pid>_<random>`.
 - `check_fixed`: refuses input that differs from what a session was created with.
 - `resolve_cwd` and `normalize_cwd`: the folder to run in.
 - `tool_text`, `tool_error` and `short_text`: tool results and labels.
