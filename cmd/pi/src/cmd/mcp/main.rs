@@ -13,8 +13,8 @@
 //! conversation is removed; other sessions are never deleted automatically.
 //!
 //! Each run appends to the session's `log`: who started it, its settings, tool calls, streamed
-//! text and thinking, and how it ended, with times in UTC. A starting server deletes the logs
-//! that weren't written to for 7 days.
+//! text and thinking, token usage, and how it ended, with times in UTC. A starting server deletes
+//! the logs that weren't written to for 7 days.
 //!
 //! `--list` prints the sessions and whether they are running, which their locks tell. `--tail`
 //! and `--tail-raw` follow the log of a session until its run ends.
@@ -89,6 +89,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::list::list;
+use super::stats::Stats;
 use super::tail::Styled;
 use super::tail::tail;
 use crate::pi;
@@ -280,6 +281,7 @@ fn run_pi(
   prompt: &str,
   new_session: Option<&String>,
 ) -> Result<String, RunFailure> {
+  let mut used = Stats::new(Instant::now());
   let mut process = Process::spawn(command, call)?;
   let prompt = json!({"id": PROMPT_ID, "type": "prompt", "message": prompt});
   if let Some(commands) = &process.commands
@@ -291,8 +293,17 @@ fn run_pi(
   let mut accepted = false;
   let end = subagent_mcp::drive(call, &mut process.child, |event| {
     converse(event, &mut process.commands, &mut accepted, &mut last);
-    note_event(event, &mut last)
+    let usage = used.on_event(event, Instant::now());
+    [
+      note_event(event, &mut last),
+      usage.map_or(Step::Quiet, Step::Log),
+    ]
   });
+  if let Some(summary) = used.summary(Instant::now())
+    && let Err(error) = call.log_entry(&summary)
+  {
+    eprintln!("pi mcp: log the summary of a run: {error:#}");
+  }
   match end {
     LoopEnd::Exited(status) => {
       let stderr = process.finish()?;
@@ -589,6 +600,12 @@ fn converse(
         *commands = None;
       } else {
         *accepted = true;
+        // For the context limit of the model
+        if let Some(commands) = commands
+          && let Err(error) = commands.send(json!({"type": "get_state"}))
+        {
+          eprintln!("pi mcp: ask pi for its state: {error}");
+        }
       }
     }
     // An extension can start a run of its own before the prompt
@@ -1223,6 +1240,7 @@ printf '%s' "$prompt" > prompt
 printf '%s\n' '{"type":"agent_settled"}'
 printf '%s\n' '{"id":"prompt","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}'
 printf '%s\n' '{"type":"extension_ui_request","id":"d1","method":"confirm","title":"Sure?"}'
+IFS= read -r state
 IFS= read -r answer
 printf '%s' "$answer" > answer
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"working"}]}}'
@@ -1299,7 +1317,9 @@ printf '{"type":"session","version":3,"id":"%s","cwd":"%s"}\n' "$id" "$PWD" > "$
 IFS= read -r prompt
 cat <<'JSON'
 {"id":"prompt","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+{"type":"response","command":"get_state","success":true,"data":{"model":{"contextWindow":1000}}}
 {"type":"agent_start"}
+{"type":"turn_start"}
 {"type":"message_update","assistantMessageEvent":{"type":"thinking_start"}}
 {"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"secret"}}
 {"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
@@ -1311,7 +1331,7 @@ cat <<'JSON'
 {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"one"}}
 {"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
 {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"two"}}
-{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"two"}]}}
+{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"two"}],"usage":{"output":20,"totalTokens":500}}}
 JSON
 printf '{"type":"message","message":{"role":"user","content":"hi"}}\n' >> "$session"
 echo '{"type":"agent_settled"}'
@@ -1368,7 +1388,11 @@ cat > /dev/null
         let mut entries = Vec::new();
         let text = fs::read_to_string(log)?;
         for line in text.lines() {
-          entries.push(line.split_once("Z ").map_or(line, |(_, entry)| entry));
+          let entry = line.split_once("Z ").map_or(line, |(_, entry)| entry);
+          // Their numbers depend on how fast the test runs
+          let timed = ["  time  ", "  tokens  "];
+          let label = timed.iter().find(|label| entry.starts_with(**label));
+          entries.push(label.map_or(entry, |label| label.trim_end()));
         }
         let cwd = dunce::canonicalize(dir.path())?;
         let settings = |thinking| {
@@ -1390,6 +1414,11 @@ cat > /dev/null
             "bash failed",
             "[text] one",
             "[text] two",
+            "summary:",
+            "  time",
+            "  tokens",
+            "  context   500/1000 (50%)",
+            "  activity  1 responses, 1 tool calls, 1 failed",
             "done",
             started.as_str(),
             settings("default").as_str(),

@@ -97,6 +97,8 @@ pub enum Step {
   Quiet,
   /// Something to log and to report as progress.
   Note(String),
+  /// Something to log only.
+  Log(String),
   /// Something to report as progress only.
   Progress(String),
   /// Streamed text, logged only.
@@ -119,10 +121,10 @@ pub enum LoopEnd {
 
 /// Handles the agent's messages with `on_event` and reports progress, until the agent exits,
 /// `on_event` is done or the client cancels. The caller stops an agent that hasn't exited.
-pub fn drive(
+pub fn drive<S: IntoIterator<Item = Step>>(
   call: &mut Call,
   child: &mut Child,
-  mut on_event: impl FnMut(&Value) -> Step,
+  mut on_event: impl FnMut(&Value) -> S,
 ) -> LoopEnd {
   let mut heartbeat = call.heartbeat();
   let mut current = "starting".to_owned();
@@ -168,34 +170,43 @@ pub fn drive(
       continue;
     };
     match input {
-      WorkerInput::Event(event) => match on_event(&event) {
-        Step::Quiet => {}
-        Step::Note(message) => {
-          if let Err(error) = call.log_entry(&message) {
-            return LoopEnd::Failed(format!("{error:#}"));
-          }
-          current = message;
-          if !call.progress(&current) {
-            return LoopEnd::Canceled;
+      WorkerInput::Event(event) => {
+        for step in on_event(&event) {
+          match step {
+            Step::Quiet => {}
+            Step::Note(message) => {
+              if let Err(error) = call.log_entry(&message) {
+                return LoopEnd::Failed(format!("{error:#}"));
+              }
+              current = message;
+              if !call.progress(&current) {
+                return LoopEnd::Canceled;
+              }
+            }
+            Step::Log(message) => {
+              if let Err(error) = call.log_entry(&message) {
+                return LoopEnd::Failed(format!("{error:#}"));
+              }
+            }
+            Step::Progress(message) => {
+              current = message;
+              if !call.progress(&current) {
+                return LoopEnd::Canceled;
+              }
+            }
+            Step::Delta {
+              kind,
+              text,
+              new_message,
+            } => {
+              if let Err(error) = call.log_delta(kind, &text, new_message) {
+                return LoopEnd::Failed(format!("{error:#}"));
+              }
+            }
+            Step::Done => return LoopEnd::Done,
           }
         }
-        Step::Progress(message) => {
-          current = message;
-          if !call.progress(&current) {
-            return LoopEnd::Canceled;
-          }
-        }
-        Step::Delta {
-          kind,
-          text,
-          new_message,
-        } => {
-          if let Err(error) = call.log_delta(kind, &text, new_message) {
-            return LoopEnd::Failed(format!("{error:#}"));
-          }
-        }
-        Step::Done => return LoopEnd::Done,
-      },
+      }
       WorkerInput::StdoutEof => stdout_closed = true,
       WorkerInput::Cancel => return LoopEnd::Canceled,
     }

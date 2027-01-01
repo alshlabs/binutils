@@ -1,5 +1,6 @@
 mod list;
 mod main;
+mod stats;
 mod tail;
 
 pub use self::main::PiMcpCommand;

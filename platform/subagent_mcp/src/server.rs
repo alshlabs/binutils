@@ -109,7 +109,8 @@ impl Call {
     }
   }
 
-  pub(crate) fn log_entry(
+  /// Adds an entry to the log of the run, if it has one.
+  pub fn log_entry(
     &mut self,
     message: &str,
   ) -> anyhow::Result<()> {

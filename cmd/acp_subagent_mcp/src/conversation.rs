@@ -475,7 +475,7 @@ mod tests {
       let message = rpc::notification("session/update", &params);
       match self.conversation.on_event(&message, Some(&self.commands)) {
         Step::Note(note) => Some(note),
-        Step::Quiet | Step::Progress(_) | Step::Delta { .. } | Step::Done => None,
+        Step::Quiet | Step::Log(_) | Step::Progress(_) | Step::Delta { .. } | Step::Done => None,
       }
     }
 

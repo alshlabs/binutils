@@ -172,7 +172,7 @@ impl<W: Write> Styled<W> {
     self.pending.drain(..=TIME_LEN);
     if entry.starts_with("started by ") {
       self.start_entry(time, GREEN, "● ")
-    } else if entry.starts_with("model=") {
+    } else if entry.starts_with("model=") || entry.starts_with("tokens: ") || entry == "summary:" {
       self.start_entry(time, DIM, "")
     } else if entry == "done" {
       self.start_entry(time, GREEN, "✓ ")
@@ -268,6 +268,9 @@ mod tests {
 
   2027-01-01T03:05:14Z done
 2027-01-01T03:05:15Z bash: a: b failed
+2027-01-01T03:05:15Z tokens: 1
+2027-01-01T03:05:15Z summary:
+  time
 2027-01-01T13:05:16Z bash failed
 2027-01-01T13:05:17Z failed: x
   y
@@ -300,6 +303,9 @@ mod tests {
 
           2027-01-01T03:05:14Z done
 14:05:15  bash  a: b failed
+14:05:15  tokens: 1
+14:05:15  summary:
+          time
 ── 2027-01-02 ──
 00:05:16  ✗ bash failed
 00:05:17  ✗ failed: x
@@ -321,6 +327,8 @@ mod tests {
       "  \u{1b}[2;3mhm\u{1b}[0m\n",
       "  é[2Jone\n",
       "  \u{1b}[36mbash\u{1b}[0m  a: b failed\n",
+      "  \u{1b}[2mtokens: 1\u{1b}[0m\n",
+      "          \u{1b}[2mtime\u{1b}[0m\n",
       "\u{1b}[31mbash failed\u{1b}[0m\n",
       "          \u{1b}[31my\u{1b}[0m\n",
     ] {
