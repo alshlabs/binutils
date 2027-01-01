@@ -20,6 +20,9 @@
 //! and `--tail-raw` follow the log of a session until its run ends. `--tidy` deletes the sessions
 //! that aren't running.
 //!
+//! `--install claude` writes the skill `/pi-subagent-review-loop` to Claude Code's user folder
+//! (`CLAUDE_CONFIG_DIR`, default `~/.claude`), and asks before it replaces a different one.
+//!
 //! `list_sessions` returns the 20 most recently used and resumable sessions, newest first,
 //! with the seconds since each was last used.
 //! `list_models` asks `pi --mode rpc` for its models and prints them with the thinking levels
@@ -89,6 +92,8 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 
+use super::install::Harness;
+use super::install::install;
 use super::list::list;
 use super::stats::Stats;
 use super::tail::Styled;
@@ -128,6 +133,10 @@ pub struct PiMcpCommand {
   /// continued or restored
   #[arg(long)]
   tidy: bool,
+
+  /// Install the /pi-subagent-review-loop skill, which delegates coding to pi and reviews it
+  #[arg(long, value_name = "HARNESS")]
+  install: Option<Harness>,
 }
 
 pub fn main(args: &PiMcpCommand) -> anyhow::Result<()> {
@@ -141,6 +150,8 @@ pub fn main(args: &PiMcpCommand) -> anyhow::Result<()> {
     tail(&sessions_dir, id, &mut stdout)
   } else if args.tidy {
     tidy(&sessions_dir, &mut stdout)
+  } else if let Some(harness) = args.install {
+    install(harness, &mut stdout)
   } else {
     return serve(sessions_dir, &mut stdout);
   };

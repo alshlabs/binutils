@@ -45,8 +45,11 @@ Not supported yet: forking from an earlier message, the editor's system prompt, 
 `pi --mode mcp` is an MCP server that lets other agents delegate tasks to Pi. For example, in Claude Code:
 
 ```bash
-claude mcp add pi -- pi --mode mcp
+claude mcp add --scope user pi -- pi --mode mcp
+pi --mode mcp --install claude    # optional
 ```
+
+`--install claude` adds the skill `/pi-subagent-review-loop`, with which Claude delegates the coding of a plan to Pi, reviews it and sends back fixes. It is written to `~/.claude/skills`, or `skills` in `CLAUDE_CONFIG_DIR`. Run it again after an update of `pi` to update the skill; it asks before it replaces one that is different.
 
 | Tool | |
 | --- | --- |
