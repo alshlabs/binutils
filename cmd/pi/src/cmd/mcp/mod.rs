@@ -1,3 +1,4 @@
+mod install;
 mod list;
 mod main;
 mod stats;
