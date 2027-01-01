@@ -26,6 +26,70 @@ pub fn chunk(
   json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}})
 }
 
+/// A status paragraph of its own in the chat.
+fn paragraph(text: &str) -> Value {
+  chunk("agent_message_chunk", &format!("\n\n{text}\n\n"))
+}
+
+/// The text of a custom message that pi displays; none when it is hidden or blank.
+fn custom_text(message: &Value) -> Option<String> {
+  if message.get("display").and_then(Value::as_bool) != Some(true) {
+    return None;
+  }
+  let text = match message.get("content") {
+    Some(Value::String(text)) => text.clone(),
+    _ => assistant_text(message),
+  };
+  (!text.trim().is_empty()).then_some(text)
+}
+
+/// The chat paragraph for a pi record that reports status: notifications and errors of
+/// extensions, displayed custom messages, retries and automatic compaction. Other records,
+/// and manual compaction, give none.
+pub fn status(record: &Value) -> Option<Value> {
+  let field = |key: &str| record.get(key).and_then(Value::as_str);
+  let text = match field("type")? {
+    "extension_ui_request" if field("method") == Some("notify") => field("message")?.to_owned(),
+    "extension_error" => {
+      let error = field("error")?;
+      let path = field("extensionPath")?;
+      match (field("event"), path.strip_prefix("command:")) {
+        (Some("command"), Some(name)) => format!("/{name} failed: {error}"),
+        _ => format!("Extension {path} failed: {error}"),
+      }
+    }
+    "message_end" => {
+      let message = record.get("message")?;
+      if message.get("role").and_then(Value::as_str) != Some("custom") {
+        return None;
+      }
+      custom_text(message)?
+    }
+    "auto_retry_start" => {
+      let attempt = record.get("attempt")?.as_u64()?;
+      let max = record.get("maxAttempts")?.as_u64()?;
+      let seconds = record.get("delayMs")?.as_u64()?.div_ceil(1000);
+      let reason = field("errorMessage")
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map_or_default(|reason| format!(": {reason}"));
+      format!("Retrying ({attempt}/{max}) in {seconds}s{reason}")
+    }
+    "compaction_start" if field("reason") != Some("manual") => {
+      "Compacting the context...".to_owned()
+    }
+    "compaction_end" if field("reason") != Some("manual") => {
+      if record.get("result").is_some() {
+        "Context compacted.".to_owned()
+      } else {
+        field("errorMessage")?.to_owned()
+      }
+    }
+    _ => return None,
+  };
+  Some(paragraph(&text))
+}
+
 /// A `tool_call` for a tool that is about to run.
 pub fn tool_call(
   id: &str,
@@ -547,6 +611,7 @@ pub fn replay(
           }
         }
       }
+      Some("custom") => out.extend(custom_text(message).map(|text| paragraph(&text))),
       Some("toolResult") => {
         if let Some(id) = message.get("toolCallId").and_then(Value::as_str) {
           let is_error = message.get("isError").and_then(Value::as_bool) == Some(true);
@@ -783,6 +848,102 @@ mod tests {
         "agent_message_chunk",
         "tool_call",
         "tool_call_update"
+      ]
+    );
+  }
+
+  #[test]
+  fn shows_pi_status_in_the_chat() {
+    let cases = [
+      (
+        json!({"type": "extension_ui_request", "id": "u", "method": "notify", "message": "Saved", "notifyType": "warning"}),
+        Some("\n\nSaved\n\n"),
+      ),
+      (
+        json!({"type": "extension_ui_request", "id": "u", "method": "select", "title": "Pick", "options": ["a"]}),
+        None,
+      ),
+      (
+        json!({"type": "extension_error", "extensionPath": "/x/ext.ts", "event": "tool_call", "error": "msg"}),
+        Some("\n\nExtension /x/ext.ts failed: msg\n\n"),
+      ),
+      (
+        json!({"type": "extension_error", "extensionPath": "command:review", "event": "command", "error": "msg"}),
+        Some("\n\n/review failed: msg\n\n"),
+      ),
+      (
+        json!({"type": "message_end", "message": {"role": "custom", "customType": "c", "display": true, "content": "text"}}),
+        Some("\n\ntext\n\n"),
+      ),
+      (
+        json!({"type": "message_end", "message": {"role": "custom", "display": true, "content": [{"type": "text", "text": "a"}, {"type": "image", "data": "x", "mimeType": "image/png"}]}}),
+        Some("\n\na\n\n"),
+      ),
+      (
+        json!({"type": "message_end", "message": {"role": "custom", "display": false, "content": "hidden"}}),
+        None,
+      ),
+      (
+        json!({"type": "message_end", "message": {"role": "custom", "display": true, "content": "  "}}),
+        None,
+      ),
+      (
+        json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "x"}]}}),
+        None,
+      ),
+      (
+        json!({"type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 2000, "errorMessage": "529 overloaded"}),
+        Some("\n\nRetrying (1/3) in 2s: 529 overloaded\n\n"),
+      ),
+      (
+        json!({"type": "auto_retry_start", "attempt": 2, "maxAttempts": 3, "delayMs": 2500}),
+        Some("\n\nRetrying (2/3) in 3s\n\n"),
+      ),
+      (
+        json!({"type": "compaction_start", "reason": "threshold"}),
+        Some("\n\nCompacting the context...\n\n"),
+      ),
+      (
+        json!({"type": "compaction_start", "reason": "manual"}),
+        None,
+      ),
+      (
+        json!({"type": "compaction_end", "reason": "threshold", "result": {}, "aborted": false}),
+        Some("\n\nContext compacted.\n\n"),
+      ),
+      (
+        json!({"type": "compaction_end", "reason": "threshold", "aborted": false, "errorMessage": "Auto-compaction failed: boom"}),
+        Some("\n\nAuto-compaction failed: boom\n\n"),
+      ),
+      (
+        json!({"type": "compaction_end", "reason": "threshold", "aborted": true}),
+        None,
+      ),
+      (
+        json!({"type": "compaction_end", "reason": "manual", "result": {}, "aborted": false}),
+        None,
+      ),
+    ];
+    for (record, text) in cases {
+      assert_eq!(
+        status(&record).map(|update| update["content"]["text"].clone()),
+        text.map(|text| json!(text)),
+        "{record}"
+      );
+    }
+  }
+
+  #[test]
+  fn replays_displayed_custom_messages() {
+    let messages = json!({"messages": [
+      {"role": "custom", "display": true, "content": "note"},
+      {"role": "custom", "display": false, "content": "hidden"},
+    ]});
+    let updates = replay(&messages, Path::new("/p"), false);
+    assert_eq!(
+      updates,
+      [
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "\n\nnote\n\n"}})
       ]
     );
   }

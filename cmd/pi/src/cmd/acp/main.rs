@@ -15,7 +15,8 @@
 //! user's other pi extensions become editor forms when the editor supports them. When the
 //! editor supports subagents, the extension also registers a `subagent` tool; each child
 //! runs as its own ACP session (`<parent>.sub<n>`) under its parent, and children are not
-//! listed by `session/list`.
+//! listed by `session/list`. Notifications, messages and errors of pi extensions, retries and
+//! automatic compaction show in the chat.
 //!
 //! `pi --mode acp --login` opens pi's TUI to log in (`/login`); editors that support terminal
 //! login run it for the user.
@@ -1312,11 +1313,43 @@ impl<W: io::Write> Agent<W> {
     );
   }
 
+  /// Shows a status record in the chat, or holds it until the editor knows the session.
+  fn on_status(
+    &mut self,
+    sid: &str,
+    record: &Value,
+  ) {
+    let Some(update) = translate::status(record) else {
+      return;
+    };
+    if let Some(held) = self.sessions.get_mut(sid).and_then(|s| s.held.as_mut()) {
+      held.push(record.clone());
+      return;
+    }
+    self.update(sid, &update);
+  }
+
+  /// Shows the status records held for a session that the editor has just learned of.
+  fn send_held(
+    &mut self,
+    sid: &str,
+  ) {
+    let held = self
+      .sessions
+      .get_mut(sid)
+      .and_then(|s| s.held.take())
+      .unwrap_or_default();
+    for update in held.iter().filter_map(translate::status) {
+      self.update(sid, &update);
+    }
+  }
+
   fn on_pi(
     &mut self,
     sid: &str,
     record: &Value,
   ) {
+    self.on_status(sid, record);
     let field = |key: &str| record.get(key).and_then(Value::as_str);
     match field("type") {
       Some("response") => {
@@ -1452,7 +1485,12 @@ impl<W: io::Write> Agent<W> {
     replay: bool,
   ) {
     self.remember_children(sid, data);
-    if replay && let Some(session) = self.sessions.get(sid) {
+    if replay && let Some(session) = self.sessions.get_mut(sid) {
+      // Pi stores a custom message before it emits its message_end, so the replayed history
+      // already has the ones held
+      if let Some(held) = session.held.as_mut() {
+        held.retain(|record| record.get("type").and_then(Value::as_str) != Some("message_end"));
+      }
       for update in translate::replay(data, &session.cwd, self.subagents) {
         self.update(sid, &update);
       }
@@ -1603,6 +1641,7 @@ impl<W: io::Write> Agent<W> {
           result["sessionId"] = json!(sid);
         }
         self.reply(&editor, &result);
+        self.send_held(sid);
         self.chain(sid, json!({"type": "get_commands"}), Then::Commands);
       }
       Then::Commands => self.update(sid, &translate::commands(data)),
@@ -2121,7 +2160,108 @@ mod tests {
     cmd.args(["-c", "cat"]);
     let mut session = Session::new(cwd.to_path_buf(), Vec::new(), None, None, false);
     session.spawn(cmd, sid, Path::new("extension"), 1, &agent.events)?;
+    session.held = None;
     agent.sessions.insert(sid.to_owned(), session);
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  fn status_notice(text: &str) -> Value {
+    json!({"type": "extension_ui_request", "id": "u", "method": "notify", "message": text})
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn status_waits_for_the_reply_that_opens_the_session() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut agent, _inbox) = test_agent();
+    running_pi(&mut agent, "root", dir.path())?;
+    let opening = agent.sessions.get_mut("root").context("no session")?;
+    opening.held = Some(Vec::new());
+    agent.pi_pending.insert(
+      "pb-state".to_owned(),
+      (
+        "root".to_owned(),
+        Then::State {
+          editor: json!(4),
+          load: false,
+        },
+      ),
+    );
+
+    agent.on_pi("root", &status_notice("first"));
+    assert_eq!(sent(&agent)?, Vec::<Value>::new());
+    agent.on_pi(
+      "root",
+      &json!({"type": "response", "id": "pb-state", "success": true, "data": {}}),
+    );
+    agent.on_pi("root", &status_notice("second"));
+
+    let messages = sent(&agent)?;
+    let reply = messages
+      .iter()
+      .position(|m| m["id"] == 4)
+      .context("no reply to the opening request")?;
+    let text = |text: &str| {
+      messages
+        .iter()
+        .position(|m| m["params"]["update"]["content"]["text"] == json!(text))
+    };
+    let first = text("\n\nfirst\n\n").context("first was not sent")?;
+    let second = text("\n\nsecond\n\n").context("second was not sent")?;
+    assert!(reply < first && first < second);
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn a_loaded_custom_message_is_shown_once() -> anyhow::Result<()> {
+    for replay in [true, false] {
+      let dir = tempfile::tempdir()?;
+      let (mut agent, _inbox) = test_agent();
+      running_pi(&mut agent, "root", dir.path())?;
+      agent.sessions.get_mut("root").context("no session")?.held = Some(Vec::new());
+      agent.on_pi(
+        "root",
+        &json!({"type": "message_end", "message": {"role": "custom", "display": true, "content": "note"}}),
+      );
+      agent.pi_pending.insert(
+        "pb-messages".to_owned(),
+        (
+          "root".to_owned(),
+          Then::Replay {
+            editor: json!(5),
+            replay,
+          },
+        ),
+      );
+      agent.on_pi(
+        "root",
+        &json!({"type": "response", "id": "pb-messages", "success": true, "data": {"messages": [
+          {"role": "custom", "display": true, "content": "note"},
+        ]}}),
+      );
+      agent.pi_pending.insert(
+        "pb-state".to_owned(),
+        (
+          "root".to_owned(),
+          Then::State {
+            editor: json!(6),
+            load: true,
+          },
+        ),
+      );
+      agent.on_pi(
+        "root",
+        &json!({"type": "response", "id": "pb-state", "success": true, "data": {}}),
+      );
+
+      let shown = sent(&agent)?
+        .iter()
+        .filter(|m| m["params"]["update"]["content"]["text"] == "\n\nnote\n\n")
+        .count();
+      assert_eq!(shown, 1, "replay: {replay}");
+    }
     Ok(())
   }
 

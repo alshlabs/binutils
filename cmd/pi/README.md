@@ -31,6 +31,7 @@ pi --mode mcp     # an MCP server over stdio, for other agents
 - Additional folders from the editor are named to the model and count as inside for `accept-edits`. They are advisory: Pi's tools can reach any path.
 - The editor's MCP servers (stdio and HTTP) are added to the session, alongside those in your Pi config. The model and thinking level can be picked from the editor.
 - Dialogs of your other Pi extensions show as forms in editors that support them, and are cancelled elsewhere.
+- Notifications, messages and errors of your Pi extensions, retries and automatic compaction show in the chat.
 - In editors that support subagents, the model can delegate to up to 4 running subagent sessions per session, one level deep. They show as child sessions, inherit the parent's mode and MCP servers, and are not listed by `session/list`.
 - Log in once in a terminal (`pi`, then `/login`). Editors that support terminal login run `pi --mode acp --login` for you.
 

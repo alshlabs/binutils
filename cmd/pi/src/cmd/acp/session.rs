@@ -51,6 +51,9 @@ pub struct Session {
   /// Tells this pi's events apart from those of an earlier one, of this or a closed
   /// session with the same id; unique per `pi --mode acp` process.
   pub generation: u64,
+  /// Pi's status records from before the editor knows the session, sent once it opens;
+  /// `None` once it is open.
+  pub held: Option<Vec<Value>>,
   /// The running turn, if any.
   pub turn: Option<Turn>,
   pub cancelled: bool,
@@ -117,6 +120,7 @@ impl Session {
       mode: Mode::Ask,
       pi: None,
       generation: 0,
+      held: Some(Vec::new()),
       turn: None,
       cancelled: false,
       last_assistant: None,
@@ -151,6 +155,7 @@ impl Session {
       mode: parent.mode,
       pi: None,
       generation: 0,
+      held: None,
       turn: None,
       cancelled: false,
       last_assistant: None,
