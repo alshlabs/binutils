@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::Instant;
 
+use anyhow::Context as _;
 use chromiumoxide::Browser;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::audits::EnableParams as AuditsEnableParams;
@@ -33,11 +33,9 @@ use tokio::sync::Mutex;
 use crate::browser::BrowserInstance;
 use crate::browser::BrowserManager;
 
-// Chromiumoxide learns the browser's targets and each target's session from CDP
-// events, so right after connecting `pages()` can still come back empty even
-// though the browser has tabs. Listing waits this long for those events.
-const BROWSER_PAGES_TIMEOUT: Duration = Duration::from_secs(2);
-const BROWSER_PAGES_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const RESTART_NOTICE: &str = "The browser was restarted; earlier page ids and uids are gone.";
+const CLOSE_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+const BROWSER_STOPPED: &str = "The browser has stopped. Call list_pages or new_page to start it again; earlier page ids and uids are gone.";
 
 #[derive(Debug, Clone)]
 struct PageEntry {
@@ -280,6 +278,7 @@ pub struct TraceInsight {
 pub struct ToolContext {
   browser: Arc<Mutex<Option<BrowserInstance>>>,
   browser_manager: BrowserManager,
+  restarted: Arc<Mutex<bool>>,
   isolated_contexts: Arc<Mutex<HashMap<String, BrowserContextId>>>,
   pages: Arc<Mutex<Vec<PageEntry>>>,
   selected_page: Arc<Mutex<Option<f64>>>,
@@ -295,6 +294,7 @@ impl ToolContext {
     Self {
       browser: Arc::new(Mutex::new(None)),
       browser_manager,
+      restarted: Arc::new(Mutex::new(false)),
       isolated_contexts: Arc::new(Mutex::new(HashMap::new())),
       pages: Arc::new(Mutex::new(Vec::new())),
       selected_page: Arc::new(Mutex::new(None)),
@@ -336,27 +336,73 @@ impl ToolContext {
   }
 
   // The browser is launched or attached on first use and then held for the life
-  // of the process, so a session that only lists tools never starts Chrome.
+  // of the process, so a session that only lists tools never starts Chrome. When
+  // the held browser has stopped, everything tied to it is forgotten and a new one
+  // is started.
   pub async fn browser(&self) -> Result<BrowserInstance, chromiumoxide::error::CdpError> {
     let mut browser = self.browser.lock().await;
-    if let Some(browser) = browser.as_ref() {
-      return Ok(browser.clone());
+    if let Some(instance) = browser.as_ref()
+      && instance.is_alive()
+    {
+      return Ok(instance.clone());
     }
+
+    if let Some(stopped) = browser.take() {
+      if let Err(error) = stopped.close().await {
+        eprintln!("browser-mcp: could not clean up the stopped browser: {error:#}");
+      }
+      self.forget_browser().await;
+    }
+
     let connected = self
       .browser_manager
-      .ensure()
+      .start()
       .await
       .map_err(|error| chromiumoxide::error::CdpError::msg(format!("{error:#}")))?;
     *browser = Some(connected.clone());
     Ok(connected)
   }
 
+  async fn forget_browser(&self) {
+    self.pages.lock().await.clear();
+    *self.selected_page.lock().await = None;
+    self.closed_targets.lock().await.clear();
+    self.isolated_contexts.lock().await.clear();
+    *self.running_performance_trace.lock().await = false;
+    self.recorded_traces.lock().await.clear();
+    *self.restarted.lock().await = true;
+  }
+
+  pub async fn take_restart_notice(&self) -> Option<&'static str> {
+    let mut restarted = self.restarted.lock().await;
+    std::mem::take(&mut *restarted).then_some(RESTART_NOTICE)
+  }
+
+  // A launch that is still starting holds this lock, and shutdown waits for it so
+  // that its Chrome and profile are cleaned up with the rest. A connect can take as
+  // long as its connect timeout, so shutdown does not wait for that.
+  pub async fn close(&self) -> anyhow::Result<()> {
+    let lock = self.browser.lock();
+    let mut browser = if self.browser_manager.launches() {
+      lock.await
+    } else {
+      tokio::time::timeout(CLOSE_LOCK_TIMEOUT, lock)
+        .await
+        .context("a browser is still connecting, so it was not closed")?
+    };
+    let Some(browser) = browser.take() else {
+      return Ok(());
+    };
+    browser.close().await
+  }
+
   pub async fn with_browser<T>(
     &self,
     f: impl AsyncFnOnce(&Browser) -> T,
   ) -> Result<T, chromiumoxide::error::CdpError> {
-    let browser = self.browser().await?;
-    Ok(f(browser.browser()).await)
+    let instance = self.browser().await?;
+    let browser = instance.browser().await;
+    Ok(f(&browser).await)
   }
 
   pub async fn isolated_context(
@@ -414,14 +460,29 @@ impl ToolContext {
       .map(|entry| entry.page.clone())
   }
 
+  // Never starts the browser, so a stopped one is reported here instead.
   pub async fn require_page(
     &self,
     id: f64,
   ) -> Result<Page, rmcp::ErrorData> {
-    self
-      .page(id)
+    let stopped = self
+      .browser
+      .lock()
       .await
-      .ok_or_else(|| rmcp::ErrorData::invalid_params(format!("No page found with id {id}"), None))
+      .as_ref()
+      .is_some_and(|browser| !browser.is_alive());
+    if stopped {
+      return Err(rmcp::ErrorData::invalid_params(BROWSER_STOPPED, None));
+    }
+
+    let Some(page) = self.page(id).await else {
+      let message = match self.take_restart_notice().await {
+        Some(notice) => format!("No page found with id {id}. {notice}"),
+        None => format!("No page found with id {id}"),
+      };
+      return Err(rmcp::ErrorData::invalid_params(message, None));
+    };
+    Ok(page)
   }
 
   // Ids are never reused, so a selection left pointing at a closed page can
@@ -443,7 +504,7 @@ impl ToolContext {
   // are forgotten.
   pub async fn browser_pages(&self) -> Result<Vec<(f64, Page)>, chromiumoxide::error::CdpError> {
     let browser = self.browser().await?;
-    let mut pages = await_browser_pages(&browser).await;
+    let mut pages = browser.pages().await;
     pages.sort_by(|left, right| left.target_id().inner().cmp(right.target_id().inner()));
 
     {
@@ -690,24 +751,6 @@ impl ToolContext {
     if let Some(entry) = pages.iter_mut().find(|entry| entry.id == page_id) {
       entry.snapshot = Some(snapshot);
     }
-  }
-}
-
-async fn await_browser_pages(browser: &BrowserInstance) -> Vec<Page> {
-  let deadline = Instant::now() + BROWSER_PAGES_TIMEOUT;
-
-  loop {
-    if let Ok(pages) = browser.browser().pages().await
-      && !pages.is_empty()
-    {
-      return pages;
-    }
-
-    if Instant::now() >= deadline {
-      return Vec::new();
-    }
-
-    tokio::time::sleep(BROWSER_PAGES_POLL_INTERVAL).await;
   }
 }
 

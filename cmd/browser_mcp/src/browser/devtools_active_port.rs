@@ -1,8 +1,10 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-pub fn chrome_user_data_dir() -> anyhow::Result<PathBuf> {
-  let dir = chrome_user_data_dir_candidates()
+use crate::browser::Channel;
+
+pub fn chrome_user_data_dir(channel: Channel) -> anyhow::Result<PathBuf> {
+  let dir = chrome_user_data_dir_candidates(channel)
     .into_iter()
     .find(|path| path.is_dir())
     .ok_or_else(|| {
@@ -49,23 +51,36 @@ pub fn devtools_active_port_ws_url(user_data_dir: &Path) -> anyhow::Result<Strin
 }
 
 #[cfg(target_os = "macos")]
-fn chrome_user_data_dir_candidates() -> Vec<PathBuf> {
-  let mut candidates = vec![
-    PathBuf::from("/Library/Application Support/Google/Chrome"),
-    PathBuf::from("/Library/Application Support/Chromium"),
-  ];
+fn chrome_user_data_dir_candidates(channel: Channel) -> Vec<PathBuf> {
+  let vendor = match channel {
+    Channel::Stable => "Google/Chrome",
+    Channel::Beta => "Google/Chrome Beta",
+    Channel::Dev => "Google/Chrome Dev",
+    Channel::Canary => "Google/Chrome Canary",
+  };
+
+  let mut candidates = vec![PathBuf::from("/Library/Application Support").join(vendor)];
 
   if let Some(home) = std::env::var_os("HOME") {
-    let home = PathBuf::from(home);
-    candidates.push(home.join("Library/Application Support/Google/Chrome"));
-    candidates.push(home.join("Library/Application Support/Chromium"));
+    candidates.push(
+      PathBuf::from(home)
+        .join("Library/Application Support")
+        .join(vendor),
+    );
+  }
+
+  if channel == Channel::Stable {
+    candidates.push(PathBuf::from("/Library/Application Support/Chromium"));
+    if let Some(home) = std::env::var_os("HOME") {
+      candidates.push(PathBuf::from(home).join("Library/Application Support/Chromium"));
+    }
   }
 
   candidates
 }
 
 #[cfg(target_os = "windows")]
-fn chrome_user_data_dir_candidates() -> Vec<PathBuf> {
+fn chrome_user_data_dir_candidates(channel: Channel) -> Vec<PathBuf> {
   let local_app_data = std::env::var_os("LOCALAPPDATA")
     .map(PathBuf::from)
     .or_else(|| {
@@ -73,44 +88,48 @@ fn chrome_user_data_dir_candidates() -> Vec<PathBuf> {
     })
     .unwrap_or_else(|| PathBuf::from("C:\\Program Files").join("..").join("Users"));
 
-  vec![
-    local_app_data
-      .join("Google")
-      .join("Chrome")
-      .join("User Data"),
-    local_app_data
-      .join("Google")
-      .join("Chrome Beta")
-      .join("User Data"),
-    local_app_data
-      .join("Google")
-      .join("Chrome Dev")
-      .join("User Data"),
-    local_app_data
-      .join("Google")
-      .join("Chrome SxS")
-      .join("User Data"),
-    local_app_data.join("Chromium").join("User Data"),
-  ]
+  let dir = match channel {
+    Channel::Stable => "Chrome",
+    Channel::Beta => "Chrome Beta",
+    Channel::Dev => "Chrome Dev",
+    Channel::Canary => "Chrome SxS",
+  };
+
+  let mut candidates = vec![local_app_data.join("Google").join(dir).join("User Data")];
+
+  if channel == Channel::Stable {
+    candidates.push(local_app_data.join("Chromium").join("User Data"));
+  }
+
+  candidates
 }
 
 #[cfg(target_os = "linux")]
-fn chrome_user_data_dir_candidates() -> Vec<PathBuf> {
-  let mut candidates = vec![
-    PathBuf::from("/config/google-chrome"),
-    PathBuf::from("/config/chromium"),
-  ];
+fn chrome_user_data_dir_candidates(channel: Channel) -> Vec<PathBuf> {
+  let dir = match channel {
+    Channel::Stable => "google-chrome",
+    Channel::Beta => "google-chrome-beta",
+    Channel::Dev => "google-chrome-unstable",
+    Channel::Canary => "google-chrome-canary",
+  };
+
+  let mut candidates = vec![PathBuf::from("/config").join(dir)];
 
   if let Some(home) = std::env::var_os("HOME") {
-    let home = PathBuf::from(home);
-    candidates.push(home.join(".config/google-chrome"));
-    candidates.push(home.join(".config/chromium"));
+    candidates.push(PathBuf::from(home).join(".config").join(dir));
+  }
+
+  if channel == Channel::Stable {
+    candidates.push(PathBuf::from("/config/chromium"));
+    if let Some(home) = std::env::var_os("HOME") {
+      candidates.push(PathBuf::from(home).join(".config/chromium"));
+    }
   }
 
   candidates
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-fn chrome_user_data_dir_candidates() -> Vec<PathBuf> {
+fn chrome_user_data_dir_candidates(_channel: Channel) -> Vec<PathBuf> {
   Vec::new()
 }

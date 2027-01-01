@@ -30,12 +30,18 @@ pub(crate) async fn page_list(tool_context: &ToolContext) -> Result<String, Erro
     .await
     .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
 
+  let mut lines = Vec::new();
+  if let Some(notice) = tool_context.take_restart_notice().await {
+    lines.push(notice.to_owned());
+  }
+
   if pages.is_empty() {
-    return Ok("No pages found.".to_owned());
+    lines.push("No pages found.".to_owned());
+    return Ok(lines.join("\n"));
   }
 
   let selected = tool_context.selected_page().await;
-  let mut lines = vec!["## Pages".to_owned()];
+  lines.push("## Pages".to_owned());
 
   for (id, page) in pages {
     let marker = if Some(id) == selected {

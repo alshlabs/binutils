@@ -83,9 +83,14 @@ pub async fn new_page(
   let id = tool_context.register_page(page.clone()).await;
   let url = page.url().await.ok().flatten().unwrap_or_default();
 
-  Ok(CallToolResult::success(vec![ContentBlock::text(
+  let mut content = Vec::new();
+  if let Some(notice) = tool_context.take_restart_notice().await {
+    content.push(ContentBlock::text(notice));
+  }
+  content.push(ContentBlock::text(
     serde_json::json!({ "id": id, "url": url }).to_string(),
-  )]))
+  ));
+  Ok(CallToolResult::success(content))
 }
 
 async fn settle(
