@@ -1,12 +1,10 @@
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ConsoleMessage;
 use crate::mcp::tool_context::ToolContext;
 use crate::mcp::tools::common::PageWindow;
+use crate::mcp::tools::common::ToolOutput;
 
 #[derive(Debug, Clone, Copy, serde::Deserialize, schemars::JsonSchema)]
 pub enum ConsoleMessageType {
@@ -132,7 +130,7 @@ pub async fn list_console_messages(
     include_preserved_messages,
     include_stack_traces,
   }): Parameters<ListConsoleMessagesRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let _ = tool_context.require_page(page_id).await?;
 
   let mut messages = tool_context
@@ -150,9 +148,7 @@ pub async fn list_console_messages(
 
   if grouped.is_empty() {
     lines.push("<no console messages found>".to_owned());
-    return Ok(CallToolResult::success(vec![ContentBlock::text(
-      lines.join("\n"),
-    )]));
+    return Ok(ToolOutput::text(lines.join("\n")));
   }
 
   lines.extend(pagination.info.clone());
@@ -172,18 +168,16 @@ pub async fn list_console_messages(
     lines.push("Note: stack trace line and column numbers use 1-based indexing".to_owned());
   }
 
-  Ok(CallToolResult::success(vec![ContentBlock::text(
-    lines.join("\n"),
-  )]))
+  Ok(ToolOutput::text(lines.join("\n")))
 }
 
 #[derive(Debug, Clone)]
-struct GroupedMessage {
-  message: ConsoleMessage,
-  count: usize,
+pub(crate) struct GroupedMessage {
+  pub(crate) message: ConsoleMessage,
+  pub(crate) count: usize,
 }
 
-fn group_consecutive(messages: Vec<ConsoleMessage>) -> Vec<GroupedMessage> {
+pub(crate) fn group_consecutive(messages: Vec<ConsoleMessage>) -> Vec<GroupedMessage> {
   let mut grouped: Vec<GroupedMessage> = Vec::new();
 
   for message in messages {
@@ -273,7 +267,7 @@ fn showing(
   )
 }
 
-fn format_message(
+pub(crate) fn format_message(
   grouped: &GroupedMessage,
   include_stack_traces: bool,
 ) -> String {

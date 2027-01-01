@@ -2,16 +2,12 @@ use std::time::Duration;
 
 use chromiumoxide::cdp::browser_protocol::accessibility::AxNode;
 use chromiumoxide::cdp::browser_protocol::accessibility::AxValue;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
+use crate::mcp::tools::common::ToolOutput;
 use crate::mcp::tools::take_snapshot::accessibility_tree;
-use crate::mcp::tools::take_snapshot::assign_uids;
-use crate::mcp::tools::take_snapshot::format_tree;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_millis(5000);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -38,15 +34,12 @@ pub async fn wait_for(
     text,
     timeout,
   }): Parameters<WaitForRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   let text: Vec<String> = text.into_iter().filter(|value| !value.is_empty()).collect();
   if text.is_empty() {
-    return Err(ErrorData::invalid_params(
-      "At least one non-empty text is required.",
-      None,
-    ));
+    anyhow::bail!("At least one non-empty text is required.");
   }
 
   let timeout = timeout
@@ -57,31 +50,22 @@ pub async fn wait_for(
   let deadline = tokio::time::Instant::now() + timeout;
 
   loop {
-    let nodes = accessibility_tree(&page)
-      .await
-      .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+    let nodes = accessibility_tree(&page).await?;
 
     if find_match(&nodes, &text) {
-      let (snapshot_id, previous_uids) = tool_context.begin_snapshot(page_id).await;
-      let (root, snapshot) = assign_uids(&nodes, snapshot_id, false, previous_uids);
-      tool_context.store_snapshot(page_id, snapshot).await;
-
-      return Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-        "Element matching one of {} found.\n## Latest page snapshot\n{}",
-        serde_json::Value::from(text),
-        format_tree(root.as_ref(), false)
-      ))]));
+      let text = format!(
+        "Element matching one of {} found.",
+        serde_json::Value::from(text)
+      );
+      return Ok(ToolOutput::text(text).with_snapshot(true));
     }
 
     if tokio::time::Instant::now() >= deadline {
-      return Err(ErrorData::internal_error(
-        format!(
-          "Timed out after {}ms waiting for text {} to appear on the page.",
-          timeout.as_millis(),
-          serde_json::Value::from(text)
-        ),
-        None,
-      ));
+      anyhow::bail!(
+        "Timed out after {}ms waiting for text {} to appear on the page.",
+        timeout.as_millis(),
+        serde_json::Value::from(text)
+      );
     }
 
     let next = (tokio::time::Instant::now() + POLL_INTERVAL).min(deadline);

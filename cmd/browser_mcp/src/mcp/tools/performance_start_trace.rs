@@ -3,19 +3,18 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::page::NavigateParams;
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
 use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use super::performance_trace;
 use crate::mcp::tool_context::ToolContext;
-use crate::mcp::tools::common::internal;
+use crate::mcp::tools::common::ToolOutput;
 
 const AUTO_STOP_DELAY: Duration = Duration::from_secs(5);
 
@@ -60,12 +59,11 @@ pub async fn performance_start_trace(
     auto_stop,
     file_path,
   }): Parameters<PerformanceStartTraceRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   if tool_context.is_running_performance_trace().await {
-    return Err(ErrorData::invalid_params(
-      "Error: a performance trace is already running. Use performance_stop_trace to stop it. Only one trace can be running at any given time.",
-      None,
-    ));
+    anyhow::bail!(
+      "Error: a performance trace is already running. Use performance_stop_trace to stop it. Only one trace can be running at any given time."
+    );
   }
 
   let page = tool_context.require_page(page_id).await?;
@@ -86,7 +84,7 @@ pub async fn performance_start_trace(
   )
   .await
   {
-    Ok(lines) => Ok(CallToolResult::success(
+    Ok(lines) => Ok(ToolOutput::from_content(
       lines.into_iter().map(ContentBlock::text).collect(),
     )),
     Err(error) => {
@@ -105,7 +103,7 @@ pub async fn stop_and_record(
   tool_context: &ToolContext,
   page: &Page,
   file_path: Option<&str>,
-) -> Result<Vec<String>, ErrorData> {
+) -> anyhow::Result<Vec<String>> {
   let mut lines = Vec::new();
 
   let outcome = performance_trace::stop(page).await;
@@ -145,24 +143,16 @@ async fn run(
   auto_stop: bool,
   url: &str,
   file_path: Option<&str>,
-) -> Result<Vec<String>, ErrorData> {
+) -> anyhow::Result<Vec<String>> {
   if reload {
     // about:blank first so the recorded navigation starts from a clean slate.
-    page
-      .goto(NavigateParams::new("about:blank"))
-      .await
-      .map_err(internal)?;
+    page.goto(NavigateParams::new("about:blank")).await?;
   }
 
-  performance_trace::start(page, BUFFER_SIZE_IN_KB)
-    .await
-    .map_err(internal)?;
+  performance_trace::start(page, BUFFER_SIZE_IN_KB).await?;
 
   if reload {
-    page
-      .goto(NavigateParams::new(url))
-      .await
-      .map_err(internal)?;
+    page.goto(NavigateParams::new(url)).await?;
   }
 
   if !auto_stop {
@@ -179,16 +169,12 @@ async fn run(
 fn save(
   raw: &[u8],
   file_path: &str,
-) -> Result<String, ErrorData> {
+) -> anyhow::Result<String> {
   let path = with_json_extension(file_path);
   let data = if path.extension().is_some_and(|extension| extension == "gz") {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder
-      .write_all(raw)
-      .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
-    encoder
-      .finish()
-      .map_err(|error| ErrorData::internal_error(error.to_string(), None))?
+    encoder.write_all(raw)?;
+    encoder.finish()?
   } else {
     raw.to_vec()
   };
@@ -213,13 +199,13 @@ fn with_json_extension(file_path: &str) -> PathBuf {
 fn write(
   path: &Path,
   contents: &[u8],
-) -> Result<(), ErrorData> {
+) -> anyhow::Result<()> {
   if let Some(parent) = path.parent()
     && !parent.as_os_str().is_empty()
   {
     std::fs::create_dir_all(parent)
-      .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+      .with_context(|| format!("could not create folder {}", parent.display()))?;
   }
 
-  std::fs::write(path, contents).map_err(|error| ErrorData::internal_error(error.to_string(), None))
+  std::fs::write(path, contents).with_context(|| format!("could not write {}", path.display()))
 }

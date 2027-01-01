@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::js_protocol::heap_profiler::DisableParams;
 use chromiumoxide::cdp::js_protocol::heap_profiler::EventAddHeapSnapshotChunk;
@@ -12,14 +13,11 @@ use chromiumoxide::error::CdpError;
 use futures_util::FutureExt as _;
 use futures_util::Stream;
 use futures_util::StreamExt as _;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
-use crate::mcp::tools::common::internal;
+use crate::mcp::tools::common::ToolOutput;
 
 const HEAP_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -35,7 +33,7 @@ pub struct TakeHeapsnapshotRequest {
 pub async fn take_heapsnapshot(
   tool_context: ToolContext,
   Parameters(TakeHeapsnapshotRequest { page_id, file_path }): Parameters<TakeHeapsnapshotRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   let path = with_heapsnapshot_extension(&file_path);
@@ -43,19 +41,16 @@ pub async fn take_heapsnapshot(
 
   save(&path, snapshot.as_bytes()).await?;
 
-  Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+  Ok(ToolOutput::text(format!(
     "Heap snapshot saved to {}",
     path.to_string_lossy()
-  ))]))
+  )))
 }
 
-async fn capture(page: &Page) -> Result<String, ErrorData> {
+async fn capture(page: &Page) -> anyhow::Result<String> {
   // takeHeapSnapshot reports completion only by resolving; the chunks arrive as
   // events while it is in flight, so the listener has to exist before the call.
-  let chunks = page
-    .event_listener::<EventAddHeapSnapshotChunk>()
-    .await
-    .map_err(internal)?;
+  let chunks = page.event_listener::<EventAddHeapSnapshotChunk>().await?;
 
   let command = page.execute(TakeHeapSnapshotParams::default());
   let flush = page.execute(DisableParams::default());
@@ -64,12 +59,9 @@ async fn capture(page: &Page) -> Result<String, ErrorData> {
     collect_snapshot(command, flush, chunks),
   )
   .await
-  .map_err(|_| {
-    ErrorData::internal_error("Timed out capturing the heap snapshot.".to_owned(), None)
-  })?
-  .map_err(internal)?;
+  .map_err(|_| anyhow::anyhow!("Timed out capturing the heap snapshot."))??;
 
-  String::from_utf8(snapshot).map_err(|error| ErrorData::internal_error(error.to_string(), None))
+  Ok(String::from_utf8(snapshot)?)
 }
 
 // chromiumoxide hands a command's response to its caller before the events that
@@ -110,18 +102,18 @@ fn with_heapsnapshot_extension(file_path: &str) -> PathBuf {
 async fn save(
   path: &Path,
   contents: &[u8],
-) -> Result<(), ErrorData> {
+) -> anyhow::Result<()> {
   if let Some(parent) = path.parent()
     && !parent.as_os_str().is_empty()
   {
     tokio::fs::create_dir_all(parent)
       .await
-      .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+      .with_context(|| format!("could not create folder {}", parent.display()))?;
   }
 
   tokio::fs::write(path, contents)
     .await
-    .map_err(|error| ErrorData::internal_error(error.to_string(), None))
+    .with_context(|| format!("could not write {}", path.display()))
 }
 
 #[cfg(test)]

@@ -1,11 +1,8 @@
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
-use crate::mcp::tools::list_pages::page_list;
+use crate::mcp::tools::common::ToolOutput;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -24,19 +21,14 @@ pub async fn select_page(
     page_id,
     bring_to_front,
   }): Parameters<SelectPageRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   tool_context.set_selected_page(page_id).await;
 
   if bring_to_front.unwrap_or(false) {
-    page
-      .bring_to_front()
-      .await
-      .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+    page.bring_to_front().await?;
   }
 
-  Ok(CallToolResult::success(vec![ContentBlock::text(
-    page_list(&tool_context).await?,
-  )]))
+  Ok(ToolOutput::from_content(Vec::new()).with_pages())
 }

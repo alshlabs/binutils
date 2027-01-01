@@ -1,20 +1,19 @@
 use std::path::Path;
 
+use anyhow::Context as _;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::network::GetRequestPostDataParams;
 use chromiumoxide::cdp::browser_protocol::network::GetResponseBodyParams;
 use chromiumoxide::cdp::browser_protocol::network::RequestId;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::NetworkRequest;
 use crate::mcp::tool_context::RedirectHop;
 use crate::mcp::tool_context::ToolContext;
+use crate::mcp::tools::common::ToolOutput;
 use crate::mcp::tools::common::whole_number;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -53,17 +52,14 @@ pub async fn get_network_request(
     request_file_path,
     response_file_path,
   }): Parameters<GetNetworkRequestRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   // Upstream falls back to the request selected in the DevTools Network panel,
   // which requires the bundled DevTools frontend and has no equivalent here.
   let reqid = reqid.ok_or_else(|| {
-    ErrorData::invalid_params(
-      "No reqid provided. An explicit reqid from list_network_requests is required: selecting a request in the DevTools Network panel is not supported."
-        .to_owned(),
-      None,
-    )
+    anyhow::anyhow!("No reqid provided. An explicit reqid from list_network_requests is required: selecting a request in the DevTools Network panel is not supported."
+        .to_owned())
   })?;
 
   let request = match whole_number(reqid) {
@@ -71,20 +67,17 @@ pub async fn get_network_request(
     None => None,
   };
   let request = request.ok_or_else(|| {
-    ErrorData::invalid_params(
-      format!("No network request found with reqid {reqid} on page {page_id}."),
-      None,
-    )
+    anyhow::anyhow!("No network request found with reqid {reqid} on page {page_id}.")
   })?;
 
   let request_body = request_body(&page, &request, request_file_path.as_deref()).await?;
   let response_body = response_body(&page, &request, response_file_path.as_deref()).await;
 
-  Ok(CallToolResult::success(vec![ContentBlock::text(detailed(
+  Ok(ToolOutput::text(detailed(
     &request,
     request_body,
     response_body,
-  ))]))
+  )))
 }
 
 enum Body {
@@ -96,7 +89,7 @@ async fn request_body(
   page: &Page,
   request: &NetworkRequest,
   file_path: Option<&str>,
-) -> Result<Option<Body>, ErrorData> {
+) -> anyhow::Result<Option<Body>> {
   if !request.has_post_data {
     return Ok(None);
   }
@@ -153,18 +146,17 @@ async fn response_body(
 fn save(
   file_path: &str,
   contents: &[u8],
-) -> Result<Body, ErrorData> {
+) -> anyhow::Result<Body> {
   let path = Path::new(file_path);
 
   if let Some(parent) = path.parent()
     && !parent.as_os_str().is_empty()
   {
     std::fs::create_dir_all(parent)
-      .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+      .with_context(|| format!("could not create folder {}", parent.display()))?;
   }
 
-  std::fs::write(path, contents)
-    .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+  std::fs::write(path, contents).with_context(|| format!("could not write {}", path.display()))?;
 
   Ok(Body::Saved(path.to_string_lossy().into_owned()))
 }

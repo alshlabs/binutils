@@ -1,10 +1,8 @@
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
+use crate::mcp::tools::common::ToolOutput;
 
 pub const CLOSE_PAGE_ERROR: &str = "The last open page cannot be closed";
 
@@ -18,24 +16,18 @@ pub struct ClosePageRequest {
 pub async fn close_page(
   tool_context: ToolContext,
   Parameters(ClosePageRequest { page_id }): Parameters<ClosePageRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   if tool_context.page_count().await <= 1 {
-    return Ok(CallToolResult::success(vec![ContentBlock::text(
-      CLOSE_PAGE_ERROR,
-    )]));
+    return Ok(ToolOutput::text(CLOSE_PAGE_ERROR));
   }
 
   let target_id = page.target_id().clone();
 
-  if let Err(error) = page.close().await {
-    return Err(ErrorData::internal_error(error.to_string(), None));
-  }
+  page.close().await?;
 
   tool_context.drop_page_by_target(&target_id).await;
 
-  Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-    "Closed page {page_id}"
-  ))]))
+  Ok(ToolOutput::text(format!("Closed page {page_id}")))
 }

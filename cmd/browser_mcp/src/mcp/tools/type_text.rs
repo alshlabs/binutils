@@ -3,13 +3,11 @@ use chromiumoxide::cdp::browser_protocol::input::DispatchKeyEventParams;
 use chromiumoxide::cdp::browser_protocol::input::DispatchKeyEventType;
 use chromiumoxide::cdp::browser_protocol::input::InsertTextParams;
 use chromiumoxide::keys::KeyDefinition;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
+use crate::mcp::tools::common::ToolOutput;
 use crate::mcp::tools::keys::dispatch;
 use crate::mcp::tools::keys::parse_key;
 use crate::mcp::tools::keys::resolve_key;
@@ -34,11 +32,11 @@ pub async fn type_text(
     text,
     submit_key,
   }): Parameters<TypeTextRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let submit_key = submit_key.filter(|key| !key.is_empty());
 
   let submit_tokens = match submit_key.as_deref() {
-    Some(key) => Some(parse_key(key).map_err(|error| ErrorData::invalid_params(error, None))?),
+    Some(key) => Some(parse_key(key).map_err(anyhow::Error::msg)?),
     None => None,
   };
 
@@ -46,18 +44,14 @@ pub async fn type_text(
 
   type_characters(&page, &text)
     .await
-    .map_err(|error| ErrorData::internal_error(error, None))?;
+    .map_err(anyhow::Error::msg)?;
 
   if let Some(tokens) = submit_tokens {
-    dispatch(&page, &tokens)
-      .await
-      .map_err(|error| ErrorData::internal_error(error, None))?;
+    dispatch(&page, &tokens).await.map_err(anyhow::Error::msg)?;
   }
 
   let suffix = submit_key.map_or_else(String::new, |key| format!(" + {key}"));
-  Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-    "Typed text \"{text}{suffix}\""
-  ))]))
+  Ok(ToolOutput::text(format!("Typed text \"{text}{suffix}\"")))
 }
 
 async fn type_characters(

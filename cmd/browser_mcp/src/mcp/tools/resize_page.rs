@@ -4,14 +4,11 @@ use chromiumoxide::cdp::browser_protocol::browser::GetWindowForTargetParams;
 use chromiumoxide::cdp::browser_protocol::browser::SetWindowBoundsParams;
 use chromiumoxide::cdp::browser_protocol::browser::WindowState;
 use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
-use crate::mcp::tools::common::internal;
+use crate::mcp::tools::common::ToolOutput;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -31,7 +28,7 @@ pub async fn resize_page(
     width,
     height,
   }): Parameters<ResizePageRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   // Rounded, and `as` saturates
@@ -48,13 +45,13 @@ pub async fn resize_page(
     .device_scale_factor(0.0)
     .mobile(false)
     .build()
-    .map_err(|error| ErrorData::internal_error(error, None))?;
+    .map_err(anyhow::Error::msg)?;
 
-  page.execute(params).await.map_err(internal)?;
+  page.execute(params).await?;
 
-  Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+  Ok(ToolOutput::text(format!(
     "Successfully resized the page to {width}x{height}."
-  ))]))
+  )))
 }
 
 // The window bounds API is unsupported on some platforms, and the page still

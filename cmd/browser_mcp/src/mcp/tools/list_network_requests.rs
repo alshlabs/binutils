@@ -1,12 +1,10 @@
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::NetworkRequest;
 use crate::mcp::tool_context::ToolContext;
 use crate::mcp::tools::common::PageWindow;
+use crate::mcp::tools::common::ToolOutput;
 
 #[derive(Debug, Clone, Copy, serde::Deserialize, schemars::JsonSchema)]
 pub enum ResourceType {
@@ -111,7 +109,7 @@ pub async fn list_network_requests(
     resource_types,
     include_preserved_requests,
   }): Parameters<ListNetworkRequestsRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let _ = tool_context.require_page(page_id).await?;
 
   let mut requests = tool_context
@@ -135,17 +133,13 @@ pub async fn list_network_requests(
 
   if requests.is_empty() {
     lines.push("No requests found.".to_owned());
-    return Ok(CallToolResult::success(vec![ContentBlock::text(
-      lines.join("\n"),
-    )]));
+    return Ok(ToolOutput::text(lines.join("\n")));
   }
 
   lines.extend(pagination.info);
   lines.extend(pagination.items.iter().map(format_request));
 
-  Ok(CallToolResult::success(vec![ContentBlock::text(
-    lines.join("\n"),
-  )]))
+  Ok(ToolOutput::text(lines.join("\n")))
 }
 
 struct Pagination {

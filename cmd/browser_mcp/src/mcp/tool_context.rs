@@ -12,6 +12,7 @@ use chromiumoxide::cdp::browser_protocol::audits::EnableParams as AuditsEnablePa
 use chromiumoxide::cdp::browser_protocol::audits::EventIssueAdded;
 use chromiumoxide::cdp::browser_protocol::audits::InspectorIssue;
 use chromiumoxide::cdp::browser_protocol::browser::BrowserContextId;
+use chromiumoxide::cdp::browser_protocol::browser::GetVersionParams;
 use chromiumoxide::cdp::browser_protocol::network::EnableParams;
 use chromiumoxide::cdp::browser_protocol::network::EventLoadingFailed;
 use chromiumoxide::cdp::browser_protocol::network::EventRequestWillBeSent;
@@ -19,8 +20,11 @@ use chromiumoxide::cdp::browser_protocol::network::EventResponseReceived;
 use chromiumoxide::cdp::browser_protocol::network::Headers;
 use chromiumoxide::cdp::browser_protocol::network::ResourceType;
 use chromiumoxide::cdp::browser_protocol::page::EventFrameNavigated;
+use chromiumoxide::cdp::browser_protocol::page::EventJavascriptDialogClosed;
 use chromiumoxide::cdp::browser_protocol::page::EventJavascriptDialogOpening;
+use chromiumoxide::cdp::browser_protocol::target::GetTargetsParams;
 use chromiumoxide::cdp::browser_protocol::target::TargetId;
+use chromiumoxide::cdp::browser_protocol::target::TargetInfo;
 use chromiumoxide::cdp::js_protocol::runtime::CallFrame;
 use chromiumoxide::cdp::js_protocol::runtime::EventConsoleApiCalled;
 use chromiumoxide::cdp::js_protocol::runtime::EventExceptionThrown;
@@ -29,20 +33,24 @@ use chromiumoxide::cdp::js_protocol::runtime::RemoteObjectType;
 use chromiumoxide::cdp::js_protocol::runtime::StackTrace;
 use futures_util::StreamExt as _;
 use tokio::sync::Mutex;
+use tokio::sync::RwLock;
+use tokio::sync::watch;
 
 use crate::browser::BrowserInstance;
 use crate::browser::BrowserManager;
 
 const RESTART_NOTICE: &str = "The browser was restarted; earlier page ids and uids are gone.";
 const CLOSE_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+const EVENT_FENCE_TIMEOUT: Duration = Duration::from_millis(250);
 const BROWSER_STOPPED: &str = "The browser has stopped. Call list_pages or new_page to start it again; earlier page ids and uids are gone.";
 
 #[derive(Debug, Clone)]
 struct PageEntry {
   id: f64,
   page: Page,
+  mutex: Arc<Mutex<()>>,
   snapshot: Option<PageSnapshot>,
-  dialog_open: bool,
+  dialog: Arc<PageDialog>,
   console: ConsoleStorage,
   network: NetworkStorage,
 }
@@ -51,6 +59,127 @@ struct PageEntry {
 pub struct PageSnapshot {
   pub uids_by_backend_node: HashMap<i64, String>,
   pub nodes_by_uid: HashMap<String, SnapshotNode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenDialog {
+  pub dialog_type: String,
+  pub message: String,
+  pub default_prompt: Option<String>,
+}
+
+impl OpenDialog {
+  fn from_event(event: &EventJavascriptDialogOpening) -> Self {
+    Self {
+      dialog_type: event.r#type.as_ref().to_owned(),
+      message: event.message.clone(),
+      default_prompt: event.default_prompt.clone(),
+    }
+  }
+
+  pub fn blocked_message(&self) -> String {
+    format!("A dialog is open ({}: {}).", self.dialog_type, self.message)
+  }
+
+  pub fn block_text(&self) -> String {
+    let default = if self.dialog_type == "prompt" {
+      format!(
+        " (default value: \"{}\")",
+        self.default_prompt.as_deref().unwrap_or_default()
+      )
+    } else {
+      String::new()
+    };
+
+    format!(
+      "# Open dialog\n{}: {}{}.\nCall handle_dialog to handle it before continuing.",
+      self.dialog_type, self.message, default
+    )
+  }
+}
+
+#[derive(Debug, Default)]
+pub struct DialogState {
+  opened: u64,
+  closed: u64,
+  answered: u64,
+  last: Option<OpenDialog>,
+}
+
+impl DialogState {
+  pub fn on_opened(
+    &mut self,
+    dialog: OpenDialog,
+  ) {
+    self.opened = self.opened.saturating_add(1);
+    self.last = Some(dialog);
+  }
+
+  pub fn on_closed(&mut self) {
+    self.closed = self.closed.saturating_add(1);
+  }
+
+  pub fn open(&self) -> Option<&OpenDialog> {
+    (self.opened > self.closed.max(self.answered))
+      .then_some(self.last.as_ref())
+      .flatten()
+  }
+
+  pub fn opened_count(&self) -> u64 {
+    self.opened
+  }
+
+  pub fn mark_answered(
+    &mut self,
+    opened_before: u64,
+  ) {
+    self.answered = self.answered.max(opened_before);
+  }
+}
+
+#[derive(Debug)]
+pub struct PageDialog {
+  state: watch::Sender<DialogState>,
+}
+
+impl PageDialog {
+  fn new() -> Self {
+    let (state, _) = watch::channel(DialogState::default());
+    Self { state }
+  }
+
+  pub fn open(&self) -> Option<OpenDialog> {
+    self.state.borrow().open().cloned()
+  }
+
+  pub fn open_with_count(&self) -> Option<(OpenDialog, u64)> {
+    let state = self.state.borrow();
+    Some((state.open()?.clone(), state.opened_count()))
+  }
+
+  pub fn mark_answered(
+    &self,
+    opened_before: u64,
+  ) {
+    self
+      .state
+      .send_modify(|state| state.mark_answered(opened_before));
+  }
+
+  pub fn subscribe(&self) -> watch::Receiver<DialogState> {
+    self.state.subscribe()
+  }
+
+  fn record_opened(
+    &self,
+    dialog: OpenDialog,
+  ) {
+    self.state.send_modify(|state| state.on_opened(dialog));
+  }
+
+  fn record_closed(&self) {
+    self.state.send_modify(DialogState::on_closed);
+  }
 }
 
 #[derive(Debug, Clone)]
@@ -287,6 +416,7 @@ pub struct ToolContext {
   next_snapshot_id: Arc<Mutex<u64>>,
   running_performance_trace: Arc<Mutex<bool>>,
   recorded_traces: Arc<Mutex<Vec<RecordedTrace>>>,
+  lock: Arc<RwLock<()>>,
 }
 
 impl ToolContext {
@@ -303,6 +433,7 @@ impl ToolContext {
       next_snapshot_id: Arc::new(Mutex::new(1)),
       running_performance_trace: Arc::new(Mutex::new(false)),
       recorded_traces: Arc::new(Mutex::new(Vec::new())),
+      lock: Arc::new(RwLock::new(())),
     }
   }
 
@@ -429,20 +560,39 @@ impl ToolContext {
     *next_page_id += 1.0;
     drop(next_page_id);
 
+    let dialog = Arc::new(PageDialog::new());
     self.pages.lock().await.push(PageEntry {
       id,
       page: page.clone(),
+      mutex: Arc::new(Mutex::new(())),
       snapshot: None,
-      dialog_open: false,
+      dialog: Arc::clone(&dialog),
       console: ConsoleStorage::default(),
       network: NetworkStorage::default(),
     });
 
-    watch_dialogs(page.clone(), id, Arc::clone(&self.pages));
+    watch_dialogs(page.clone(), dialog);
     collect_console_messages(page.clone(), id, Arc::clone(&self.pages));
     collect_network_requests(page, id, Arc::clone(&self.pages));
 
     id
+  }
+
+  pub(crate) fn lock(&self) -> Arc<RwLock<()>> {
+    Arc::clone(&self.lock)
+  }
+
+  pub(crate) async fn page_mutex(
+    &self,
+    id: f64,
+  ) -> Option<Arc<Mutex<()>>> {
+    self
+      .pages
+      .lock()
+      .await
+      .iter()
+      .find(|entry| entry.id == id)
+      .map(|entry| Arc::clone(&entry.mutex))
   }
 
   // Reading the registry never starts the browser: a page can only have been
@@ -464,7 +614,7 @@ impl ToolContext {
   pub async fn require_page(
     &self,
     id: f64,
-  ) -> Result<Page, rmcp::ErrorData> {
+  ) -> anyhow::Result<Page> {
     let stopped = self
       .browser
       .lock()
@@ -472,15 +622,11 @@ impl ToolContext {
       .as_ref()
       .is_some_and(|browser| !browser.is_alive());
     if stopped {
-      return Err(rmcp::ErrorData::invalid_params(BROWSER_STOPPED, None));
+      anyhow::bail!(BROWSER_STOPPED);
     }
 
     let Some(page) = self.page(id).await else {
-      let message = match self.take_restart_notice().await {
-        Some(notice) => format!("No page found with id {id}. {notice}"),
-        None => format!("No page found with id {id}"),
-      };
-      return Err(rmcp::ErrorData::invalid_params(message, None));
+      anyhow::bail!("No page found with id {id}");
     };
     Ok(page)
   }
@@ -556,6 +702,22 @@ impl ToolContext {
     }
 
     Ok(listed)
+  }
+
+  pub(crate) async fn target_infos(
+    &self
+  ) -> Result<HashMap<String, TargetInfo>, chromiumoxide::error::CdpError> {
+    let instance = self.browser().await?;
+    let browser = instance.browser().await;
+    let response = browser.execute(GetTargetsParams::default()).await?;
+    Ok(
+      response
+        .result
+        .target_infos
+        .into_iter()
+        .map(|target| (target.target_id.inner().clone(), target))
+        .collect(),
+    )
   }
 
   pub async fn page_count(&self) -> usize {
@@ -635,26 +797,78 @@ impl ToolContext {
       .and_then(|entry| entry.network.find(reqid))
   }
 
-  pub async fn dialog_open(
+  pub(crate) async fn page_dialog(
     &self,
     page_id: f64,
-  ) -> bool {
+  ) -> Option<Arc<PageDialog>> {
     self
       .pages
       .lock()
       .await
       .iter()
       .find(|entry| entry.id == page_id)
-      .is_some_and(|entry| entry.dialog_open)
+      .map(|entry| Arc::clone(&entry.dialog))
   }
 
-  pub async fn clear_dialog(
+  async fn browser_stopped(&self) -> bool {
+    self
+      .browser
+      .lock()
+      .await
+      .as_ref()
+      .is_some_and(|browser| !browser.is_alive())
+  }
+
+  pub async fn open_dialog(
     &self,
     page_id: f64,
-  ) {
-    let mut pages = self.pages.lock().await;
-    if let Some(entry) = pages.iter_mut().find(|entry| entry.id == page_id) {
-      entry.dialog_open = false;
+  ) -> Option<OpenDialog> {
+    if self.browser_stopped().await {
+      return None;
+    }
+    let dialog = self.page_dialog(page_id).await?;
+    dialog.open()
+  }
+
+  pub(crate) async fn latest_console_message_id(
+    &self,
+    page_id: f64,
+  ) -> Option<u64> {
+    self
+      .pages
+      .lock()
+      .await
+      .iter()
+      .find(|entry| entry.id == page_id)
+      .map(|entry| entry.console.next_id)
+  }
+
+  // chromiumoxide flushes event listeners a loop turn after delivering a
+  // command response, so one browser-level round trip fences earlier events
+  // without touching the renderer that an open dialog or busy page may block.
+  pub(crate) async fn fence_events(&self) {
+    let instance = {
+      let browser = self.browser.lock().await;
+      match browser.as_ref() {
+        Some(instance) if instance.is_alive() => instance.clone(),
+        _ => return,
+      }
+    };
+
+    let probe = async {
+      let browser = instance.browser().await;
+      browser.execute(GetVersionParams::default()).await
+    };
+
+    match tokio::time::timeout(EVENT_FENCE_TIMEOUT, probe).await {
+      Ok(Ok(_)) => {
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+      }
+      Ok(Err(error)) => {
+        eprintln!("browser-mcp: could not wait for pending browser events: {error}");
+      }
+      Err(_) => eprintln!("browser-mcp: timed out waiting for pending browser events"),
     }
   }
 
@@ -756,21 +970,33 @@ impl ToolContext {
 
 fn watch_dialogs(
   page: Page,
-  page_id: f64,
-  pages: Arc<Mutex<Vec<PageEntry>>>,
+  dialog: Arc<PageDialog>,
 ) {
-  // The dialog-opening event fires during whatever tool call triggers it, so the
-  // subscription must be live from page registration rather than from
-  // handle_dialog, which would already be too late to observe it.
+  // The dialog events fire during whatever tool call triggers them, so the
+  // subscriptions must be live from page registration rather than from
+  // handle_dialog, which would already be too late to observe them.
   tokio::spawn(async move {
-    let Ok(mut events) = page.event_listener::<EventJavascriptDialogOpening>().await else {
+    let Ok(mut opening) = page.event_listener::<EventJavascriptDialogOpening>().await else {
+      return;
+    };
+    let Ok(mut closed) = page.event_listener::<EventJavascriptDialogClosed>().await else {
       return;
     };
 
-    while events.next().await.is_some() {
-      let mut pages = pages.lock().await;
-      if let Some(entry) = pages.iter_mut().find(|entry| entry.id == page_id) {
-        entry.dialog_open = true;
+    loop {
+      tokio::select! {
+        event = opening.next() => {
+          let Some(event) = event else {
+            return;
+          };
+          dialog.record_opened(OpenDialog::from_event(&event));
+        }
+        event = closed.next() => {
+          if event.is_none() {
+            return;
+          }
+          dialog.record_closed();
+        }
       }
     }
   });
@@ -1200,6 +1426,8 @@ mod tests {
   use chromiumoxide::cdp::js_protocol::runtime::CallFrame;
   use serde_json::json;
 
+  use super::DialogState;
+  use super::OpenDialog;
   use super::console_frame;
   use super::is_allowed_url;
 
@@ -1235,5 +1463,103 @@ mod tests {
       "devtools://devtools/bundled/inspector.html"
     ));
     assert!(!is_allowed_url(""));
+  }
+  fn dialog(
+    dialog_type: &str,
+    message: &str,
+  ) -> OpenDialog {
+    OpenDialog {
+      dialog_type: dialog_type.to_owned(),
+      message: message.to_owned(),
+      default_prompt: None,
+    }
+  }
+
+  #[test]
+  fn answering_the_first_dialog_leaves_the_second_open() {
+    let mut state = DialogState::default();
+    state.on_opened(dialog("alert", "1"));
+    let first = state.opened_count();
+    state.mark_answered(first);
+    assert!(state.open().is_none());
+
+    state.on_opened(dialog("alert", "2"));
+    assert_eq!(
+      state.open().map(|dialog| dialog.message.as_str()),
+      Some("2")
+    );
+
+    state.on_closed();
+    state.on_closed();
+    assert!(state.open().is_none());
+  }
+
+  #[test]
+  fn two_opened_events_before_the_first_closed_event_leave_the_second_open() {
+    let mut state = DialogState::default();
+    state.on_opened(dialog("alert", "1"));
+    state.on_opened(dialog("alert", "2"));
+    state.on_closed();
+    assert_eq!(
+      state.open().map(|dialog| dialog.message.as_str()),
+      Some("2")
+    );
+  }
+
+  #[test]
+  fn two_opened_events_with_the_first_answered_before_its_closed_event_leave_the_second_open() {
+    let mut state = DialogState::default();
+    state.on_opened(dialog("alert", "1"));
+    let first = state.opened_count();
+    state.mark_answered(first);
+    state.on_opened(dialog("alert", "2"));
+    state.on_closed();
+    assert_eq!(
+      state.open().map(|dialog| dialog.message.as_str()),
+      Some("2")
+    );
+  }
+
+  #[test]
+  fn closed_event_before_its_opened_event_leaves_no_dialog_open() {
+    let mut state = DialogState::default();
+    state.on_closed();
+    state.on_opened(dialog("alert", "1"));
+    assert!(state.open().is_none());
+  }
+
+  #[test]
+  fn answered_then_late_closed_event_does_not_hide_the_next_dialog() {
+    let mut state = DialogState::default();
+    state.on_opened(dialog("alert", "1"));
+    let first = state.opened_count();
+    state.mark_answered(first);
+    state.on_closed();
+    state.on_opened(dialog("alert", "2"));
+    assert_eq!(
+      state.open().map(|dialog| dialog.message.as_str()),
+      Some("2")
+    );
+  }
+
+  #[test]
+  fn dialog_text_names_alert_and_prompt_defaults() {
+    let alert = dialog("alert", "hi");
+    assert_eq!(alert.blocked_message(), "A dialog is open (alert: hi).");
+    assert_eq!(
+      alert.block_text(),
+      "# Open dialog\nalert: hi.\nCall handle_dialog to handle it before continuing."
+    );
+
+    let prompt = OpenDialog {
+      dialog_type: "prompt".to_owned(),
+      message: "q".to_owned(),
+      default_prompt: Some("d".to_owned()),
+    };
+    assert_eq!(prompt.blocked_message(), "A dialog is open (prompt: q).");
+    assert_eq!(
+      prompt.block_text(),
+      "# Open dialog\nprompt: q (default value: \"d\").\nCall handle_dialog to handle it before continuing."
+    );
   }
 }

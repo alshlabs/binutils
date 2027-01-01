@@ -1,15 +1,12 @@
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
+use crate::mcp::tools::common::ToolOutput;
 use crate::mcp::tools::fill::DEFAULT_TIMEOUT;
 use crate::mcp::tools::fill::TIMEOUT_PER_CHAR;
 use crate::mcp::tools::fill::fill_element;
 use crate::mcp::tools::fill::has_option_children;
-use crate::mcp::tools::fill::snapshot;
 use crate::mcp::tools::fill::unknown_uid;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -41,14 +38,11 @@ pub async fn fill_form(
     elements,
     include_snapshot,
   }): Parameters<FillFormRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   if !tool_context.has_snapshot(page_id).await {
-    return Err(ErrorData::invalid_params(
-      format!("No snapshot found for page {page_id}. Use take_snapshot to capture one."),
-      None,
-    ));
+    anyhow::bail!("No snapshot found for page {page_id}. Use take_snapshot to capture one.");
   }
 
   for FillFormElement { uid, value } in &elements {
@@ -79,11 +73,8 @@ pub async fn fill_form(
     .await?;
   }
 
-  let mut text = "Successfully filled out the form".to_owned();
-  if include_snapshot.unwrap_or(false) {
-    text.push_str("\n## Latest page snapshot\n");
-    text.push_str(&snapshot(&tool_context, page_id, &page).await?);
-  }
-
-  Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+  Ok(
+    ToolOutput::text("Successfully filled out the form")
+      .with_snapshot(include_snapshot.unwrap_or(false)),
+  )
 }

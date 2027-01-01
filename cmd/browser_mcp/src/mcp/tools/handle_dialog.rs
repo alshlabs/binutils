@@ -4,19 +4,18 @@ use std::sync::atomic::Ordering;
 
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::page::DialogType;
-use chromiumoxide::cdp::browser_protocol::page::EventJavascriptDialogOpening;
 use chromiumoxide::cdp::browser_protocol::page::HandleJavaScriptDialogParams;
-use futures_util::StreamExt as _;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 use tokio::sync::oneshot;
+use tokio::sync::watch::Receiver;
 use tokio::task::JoinHandle;
 
+use crate::mcp::tool_context::DialogState;
+use crate::mcp::tool_context::PageDialog;
 use crate::mcp::tool_context::ToolContext;
 use crate::mcp::tools::common::DialogAction;
+use crate::mcp::tools::common::ToolOutput;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -71,14 +70,18 @@ pub(crate) struct DialogWatcher {
 impl DialogWatcher {
   pub(crate) fn start(
     page: Page,
+    dialog: Arc<PageDialog>,
     response: DialogResponse,
     before_unload_only: bool,
   ) -> Self {
     let handled = Arc::new(AtomicBool::new(false));
     let (stop, stop_rx) = oneshot::channel();
+    let opened = dialog.subscribe();
 
     let task = tokio::spawn(watch(
       page,
+      dialog,
+      opened,
       response,
       before_unload_only,
       Arc::clone(&handled),
@@ -115,29 +118,30 @@ impl Drop for DialogWatcher {
 
 async fn watch(
   page: Page,
+  dialog: Arc<PageDialog>,
+  mut opened: Receiver<DialogState>,
   response: DialogResponse,
   before_unload_only: bool,
   handled: Arc<AtomicBool>,
   mut stop: oneshot::Receiver<()>,
 ) {
-  let Ok(mut events) = page.event_listener::<EventJavascriptDialogOpening>().await else {
-    return;
-  };
-
   loop {
     tokio::select! {
       _ = &mut stop => return,
-      event = events.next() => {
-        let Some(event) = event else {
+      changed = opened.changed() => {
+        if changed.is_err() {
           return;
-        };
-
-        if before_unload_only && event.r#type != DialogType::Beforeunload {
-          continue;
         }
+        let _ = opened.borrow_and_update();
+        while let Some((current, opened_before)) = dialog.open_with_count() {
+          if before_unload_only && current.dialog_type != DialogType::Beforeunload.as_ref() {
+            break;
+          }
 
-        if page.execute(response.params()).await.is_ok() {
-          handled.store(true, Ordering::SeqCst);
+          if page.execute(response.params()).await.is_ok() {
+            handled.store(true, Ordering::SeqCst);
+          }
+          dialog.mark_answered(opened_before);
         }
       }
     }
@@ -151,12 +155,15 @@ pub async fn handle_dialog(
     action,
     prompt_text,
   }): Parameters<HandleDialogRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
-
-  if !tool_context.dialog_open(page_id).await {
-    return Err(ErrorData::invalid_params("No open dialog found", None));
-  }
+  let dialog = tool_context
+    .page_dialog(page_id)
+    .await
+    .ok_or_else(|| anyhow::anyhow!("No open dialog found"))?;
+  let Some((_, opened_before)) = dialog.open_with_count() else {
+    anyhow::bail!("No open dialog found");
+  };
 
   let (accept, message) = match action {
     DialogAction::Accept => (true, "Successfully accepted the dialog"),
@@ -167,9 +174,10 @@ pub async fn handle_dialog(
   params.prompt_text = prompt_text;
   // The dialog may already have been dismissed outside of MCP, so a failed CDP
   // call still means it is no longer blocking; erroring would be a false alarm.
-  let _ = page.execute(params).await;
+  if let Err(error) = page.execute(params).await {
+    eprintln!("browser-mcp: could not answer a dialog: {error}");
+  }
+  dialog.mark_answered(opened_before);
 
-  tool_context.clear_dialog(page_id).await;
-
-  Ok(CallToolResult::success(vec![ContentBlock::text(message)]))
+  Ok(ToolOutput::text(message))
 }

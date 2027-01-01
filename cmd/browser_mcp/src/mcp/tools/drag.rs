@@ -8,15 +8,12 @@ use chromiumoxide::cdp::browser_protocol::input::DispatchMouseEventParams;
 use chromiumoxide::cdp::browser_protocol::input::DispatchMouseEventType;
 use chromiumoxide::cdp::browser_protocol::input::MouseButton;
 use chromiumoxide::layout::Point;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
 use crate::mcp::tools::click::clickable_point;
-use crate::mcp::tools::fill::snapshot;
+use crate::mcp::tools::common::ToolOutput;
 use crate::mcp::tools::fill::unknown_uid;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_millis(5000);
@@ -46,14 +43,11 @@ pub async fn drag(
     to_uid,
     include_snapshot,
   }): Parameters<DragRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   if !tool_context.has_snapshot(page_id).await {
-    return Err(ErrorData::invalid_params(
-      format!("No snapshot found for page {page_id}. Use take_snapshot to capture one."),
-      None,
-    ));
+    anyhow::bail!("No snapshot found for page {page_id}. Use take_snapshot to capture one.");
   }
 
   let from_node_id = tool_context
@@ -70,13 +64,10 @@ pub async fn drag(
 
   drag_element(&page, from_node_id, to_node_id, deadline, &from_uid).await?;
 
-  let mut text = "Successfully dragged an element".to_owned();
-  if include_snapshot.unwrap_or(false) {
-    text.push_str("\n## Latest page snapshot\n");
-    text.push_str(&snapshot(&tool_context, page_id, &page).await?);
-  }
-
-  Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+  Ok(
+    ToolOutput::text("Successfully dragged an element")
+      .with_snapshot(include_snapshot.unwrap_or(false)),
+  )
 }
 
 async fn drag_element(
@@ -85,28 +76,22 @@ async fn drag_element(
   to_node_id: i64,
   deadline: tokio::time::Instant,
   uid: &str,
-) -> Result<(), ErrorData> {
+) -> anyhow::Result<()> {
   loop {
     match attempt(page, from_node_id, to_node_id).await {
       Ok(()) => return Ok(()),
       Err(failure) if failure.vanished => {
-        return Err(ErrorData::invalid_params(
-          format!("Element with uid {uid} no longer exists on the page."),
-          None,
-        ));
+        anyhow::bail!("Element with uid {uid} no longer exists on the page.");
       }
       Err(failure) if failure.retryable && tokio::time::Instant::now() < deadline => {
         let next = (tokio::time::Instant::now() + POLL_INTERVAL).min(deadline);
         tokio::time::sleep_until(next).await;
       }
       Err(failure) => {
-        return Err(ErrorData::internal_error(
-          format!(
-            "Failed to interact with the element with uid {uid}. {}",
-            failure.reason
-          ),
-          None,
-        ));
+        anyhow::bail!(
+          "Failed to interact with the element with uid {uid}. {}",
+          failure.reason
+        );
       }
     }
   }

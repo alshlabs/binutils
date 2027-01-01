@@ -22,15 +22,12 @@ use chromiumoxide::cdp::browser_protocol::dom::Node;
 use chromiumoxide::cdp::browser_protocol::dom::NodeId;
 use chromiumoxide::cdp::browser_protocol::dom::PushNodesByBackendIdsToFrontendParams;
 use chromiumoxide::cdp::browser_protocol::dom::StyleSheetId;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
 use crate::mcp::tools::common::PageWindow;
-use crate::mcp::tools::common::internal;
+use crate::mcp::tools::common::ToolOutput;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -72,32 +69,21 @@ pub async fn get_css_styles(
     page_size,
     page_idx,
   }): Parameters<GetCssStylesRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   if !tool_context.has_snapshot(page_id).await {
-    return Err(ErrorData::invalid_params(
-      format!("No snapshot found for page {page_id}. Use take_snapshot to capture one."),
-      None,
-    ));
+    anyhow::bail!("No snapshot found for page {page_id}. Use take_snapshot to capture one.");
   }
 
   let backend_node_id = tool_context
     .backend_node_for_uid(page_id, &uid)
     .await
-    .ok_or_else(|| {
-      ErrorData::invalid_params(
-        format!("Element uid \"{uid}\" not found on page {page_id}."),
-        None,
-      )
-    })?;
+    .ok_or_else(|| anyhow::anyhow!("Element uid \"{uid}\" not found on page {page_id}."))?;
 
   // Enables the DOM agent, which Chrome requires before the CSS agent
   let node_id = frontend_node_id(&page, backend_node_id).await?;
-  page
-    .execute(EnableParams::default())
-    .await
-    .map_err(internal)?;
+  page.execute(EnableParams::default()).await?;
 
   let node = page
     .execute(
@@ -105,8 +91,7 @@ pub async fn get_css_styles(
         .backend_node_id(BackendNodeId::new(backend_node_id))
         .build(),
     )
-    .await
-    .map_err(internal)?
+    .await?
     .result
     .node;
 
@@ -117,10 +102,9 @@ pub async fn get_css_styles(
       GetMatchedStylesForNodeParams::builder()
         .node_id(node_id)
         .build()
-        .map_err(|message| ErrorData::internal_error(message, None))?,
+        .map_err(anyhow::Error::msg)?,
     )
-    .await
-    .map_err(internal)?
+    .await?
     .result;
 
   let elements = Elements {
@@ -171,9 +155,7 @@ pub async fn get_css_styles(
   if rules.is_empty() {
     lines.push(String::new());
     lines.push("  (no styles)".to_owned());
-    return Ok(CallToolResult::success(vec![ContentBlock::text(
-      lines.join("\n"),
-    )]));
+    return Ok(ToolOutput::text(lines.join("\n")));
   }
 
   let mut writer = Writer::new(2);
@@ -184,9 +166,7 @@ pub async fn get_css_styles(
 
   lines.extend(writer.lines);
 
-  Ok(CallToolResult::success(vec![ContentBlock::text(
-    lines.join("\n"),
-  )]))
+  Ok(ToolOutput::text(lines.join("\n")))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1172,26 +1152,21 @@ fn simple_selector(node: &Node) -> String {
 async fn frontend_node_id(
   page: &Page,
   backend_node_id: i64,
-) -> Result<NodeId, ErrorData> {
+) -> anyhow::Result<NodeId> {
   page
     .execute(chromiumoxide::cdp::browser_protocol::dom::EnableParams::default())
-    .await
-    .map_err(internal)?;
-  page
-    .execute(GetDocumentParams::default())
-    .await
-    .map_err(internal)?;
+    .await?;
+  page.execute(GetDocumentParams::default()).await?;
   page
     .execute(PushNodesByBackendIdsToFrontendParams::new(vec![
       BackendNodeId::new(backend_node_id),
     ]))
-    .await
-    .map_err(internal)?
+    .await?
     .result
     .node_ids
     .first()
     .copied()
-    .ok_or_else(|| ErrorData::internal_error("Chrome returned no node", None))
+    .ok_or_else(|| anyhow::anyhow!("Chrome returned no node"))
 }
 
 async fn ancestor_selectors(

@@ -1,12 +1,10 @@
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ConsoleFrame;
 use crate::mcp::tool_context::ConsoleMessage;
 use crate::mcp::tool_context::ToolContext;
+use crate::mcp::tools::common::ToolOutput;
 use crate::mcp::tools::common::whole_number;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -25,7 +23,7 @@ const STACK_TRACE_MAX_LINES: usize = 50;
 pub async fn get_console_message(
   tool_context: ToolContext,
   Parameters(GetConsoleMessageRequest { page_id, msgid }): Parameters<GetConsoleMessageRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let _ = tool_context.require_page(page_id).await?;
 
   let known = tool_context.console_messages(page_id, true).await;
@@ -39,15 +37,10 @@ pub async fn get_console_message(
     None => None,
   }
   .ok_or_else(|| {
-    ErrorData::invalid_params(
-      format!("No console message found with msgid {msgid} on page {page_id}."),
-      None,
-    )
+    anyhow::anyhow!("No console message found with msgid {msgid} on page {page_id}.")
   })?;
 
-  Ok(CallToolResult::success(vec![ContentBlock::text(detailed(
-    &message,
-  ))]))
+  Ok(ToolOutput::text(detailed(&message)))
 }
 
 fn detailed(message: &ConsoleMessage) -> String {

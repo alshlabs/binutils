@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use anyhow::Context as _;
 use base64::Engine as _;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::dom::BackendNodeId;
@@ -11,14 +12,12 @@ use chromiumoxide::cdp::browser_protocol::page::CaptureScreenshotFormat;
 use chromiumoxide::cdp::browser_protocol::page::Viewport;
 use chromiumoxide::layout::ElementQuad;
 use chromiumoxide::page::ScreenshotParams;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
 use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
-use crate::mcp::tools::common::internal;
+use crate::mcp::tools::common::ToolOutput;
 
 // Upstream writes a capture this large to a file rather than inlining megabytes
 // of base64 into the response.
@@ -102,14 +101,11 @@ pub async fn take_screenshot(
     full_page,
     file_path,
   }): Parameters<TakeScreenshotRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let full_page = full_page.unwrap_or(false);
 
   if uid.is_some() && full_page {
-    return Err(ErrorData::invalid_params(
-      "Providing both \"uid\" and \"fullPage\" is not allowed.",
-      None,
-    ));
+    anyhow::bail!("Providing both \"uid\" and \"fullPage\" is not allowed.");
   }
 
   let page = tool_context.require_page(page_id).await?;
@@ -131,8 +127,7 @@ pub async fn take_screenshot(
       let clip = element_clip(&tool_context, page_id, &page, uid).await?;
       let bytes = page
         .screenshot(params.clip(clip).capture_beyond_viewport(true).build())
-        .await
-        .map_err(internal)?;
+        .await?;
 
       (
         bytes,
@@ -143,8 +138,7 @@ pub async fn take_screenshot(
       let clip = full_page_clip(&page).await?;
       let bytes = page
         .screenshot(params.clip(clip).capture_beyond_viewport(true).build())
-        .await
-        .map_err(internal)?;
+        .await?;
 
       (
         bytes,
@@ -152,7 +146,7 @@ pub async fn take_screenshot(
       )
     }
     None => {
-      let bytes = page.screenshot(params.build()).await.map_err(internal)?;
+      let bytes = page.screenshot(params.build()).await?;
 
       (
         bytes,
@@ -168,9 +162,7 @@ pub async fn take_screenshot(
     save(&path, &bytes).await?;
     lines.push(format!("Saved screenshot to {}.", path.display()));
 
-    return Ok(CallToolResult::success(vec![ContentBlock::text(
-      lines.join("\n"),
-    )]));
+    return Ok(ToolOutput::text(lines.join("\n")));
   }
 
   if bytes.len() >= INLINE_LIMIT {
@@ -178,12 +170,10 @@ pub async fn take_screenshot(
     save(&path, &bytes).await?;
     lines.push(format!("Saved screenshot to {}.", path.display()));
 
-    return Ok(CallToolResult::success(vec![ContentBlock::text(
-      lines.join("\n"),
-    )]));
+    return Ok(ToolOutput::text(lines.join("\n")));
   }
 
-  Ok(CallToolResult::success(vec![
+  Ok(ToolOutput::from_content(vec![
     ContentBlock::text(lines.join("\n")),
     ContentBlock::image(
       base64::engine::general_purpose::STANDARD.encode(&bytes),
@@ -196,12 +186,8 @@ pub async fn take_screenshot(
 // metrics to the whole document, which it never restores. Clipping to the
 // content size beyond the viewport reaches the same pixels without leaving the
 // page emulated at that size.
-async fn full_page_clip(page: &Page) -> Result<Viewport, ErrorData> {
-  let size = page
-    .layout_metrics()
-    .await
-    .map_err(internal)?
-    .css_content_size;
+async fn full_page_clip(page: &Page) -> anyhow::Result<Viewport> {
+  let size = page.layout_metrics().await?.css_content_size;
 
   Ok(Viewport {
     x: 0.0,
@@ -217,16 +203,11 @@ async fn element_clip(
   page_id: f64,
   page: &Page,
   uid: &str,
-) -> Result<Viewport, ErrorData> {
+) -> anyhow::Result<Viewport> {
   let backend_node_id = tool_context
     .backend_node_for_uid(page_id, uid)
     .await
-    .ok_or_else(|| {
-      ErrorData::invalid_params(
-        format!("Element uid \"{uid}\" not found on page {page_id}."),
-        None,
-      )
-    })?;
+    .ok_or_else(|| anyhow::anyhow!("Element uid \"{uid}\" not found on page {page_id}."))?;
 
   let model = page
     .execute(
@@ -234,8 +215,7 @@ async fn element_clip(
         .backend_node_id(BackendNodeId::new(backend_node_id))
         .build(),
     )
-    .await
-    .map_err(internal)?
+    .await?
     .result
     .model;
 
@@ -244,19 +224,12 @@ async fn element_clip(
   let y = quad.most_top();
 
   if quad.quad_area() <= 1.0 {
-    return Err(ErrorData::invalid_params(
-      format!("Element uid \"{uid}\" has no visible box to capture."),
-      None,
-    ));
+    anyhow::bail!("Element uid \"{uid}\" has no visible box to capture.");
   }
 
   // Box model quads are viewport relative while a clip is in page coordinates,
   // so the scroll offset the quad was measured under has to be added back.
-  let scroll = page
-    .layout_metrics()
-    .await
-    .map_err(internal)?
-    .css_layout_viewport;
+  let scroll = page.layout_metrics().await?.css_layout_viewport;
 
   // Scroll offsets are far below 2^52
   #[allow(clippy::cast_precision_loss)]
@@ -287,16 +260,16 @@ fn temporary_screenshot_path(extension: &str) -> PathBuf {
 async fn save(
   path: &Path,
   bytes: &[u8],
-) -> Result<(), ErrorData> {
+) -> anyhow::Result<()> {
   if let Some(parent) = path.parent()
     && !parent.as_os_str().is_empty()
   {
     tokio::fs::create_dir_all(parent)
       .await
-      .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+      .with_context(|| format!("could not create folder {}", parent.display()))?;
   }
 
   tokio::fs::write(path, bytes)
     .await
-    .map_err(|error| ErrorData::internal_error(error.to_string(), None))
+    .with_context(|| format!("could not write {}", path.display()))
 }

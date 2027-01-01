@@ -87,3 +87,21 @@ Call `list_pages` to see the tabs that are already open, or `new_page` to open o
 its tab to the front. Chrome's internal pages (`chrome://`, `chrome-untrusted://`,
 `chrome-extension://` and `devtools://`) are not listed, except the new tab and
 `chrome://inspect`.
+
+## Tool calls
+
+Calls that change the browser run one at a time; calls on different pages can
+run together, while `handle_dialog` runs without waiting. A tool failure or an
+argument validation error is returned as a tool result with `isError: true`,
+including the error message and one `Cause:` line per underlying cause. Only an
+unknown tool is a protocol error. Tool listings include a title and a
+`readOnlyHint` annotation for each tool.
+
+While a JavaScript dialog is open, most tools on that page fail at once and
+name the dialog; call `handle_dialog` to clear it. `handle_dialog`, `list_pages`,
+the console and network lists still work. Tools that return a snapshot leave it
+out until the dialog is cleared.
+
+Page errors raised during a call are listed at the end of its response under
+`## Console errors during this call`, at most 10 messages. The first response
+after the browser has restarted says so.

@@ -7,17 +7,12 @@ use chromiumoxide::cdp::browser_protocol::dom::ResolveNodeParams;
 use chromiumoxide::cdp::browser_protocol::dom::ScrollIntoViewIfNeededParams;
 use chromiumoxide::cdp::js_protocol::runtime::CallArgument;
 use chromiumoxide::cdp::js_protocol::runtime::CallFunctionOnParams;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
+use crate::mcp::tools::common::ToolOutput;
 use crate::mcp::tools::common::exception_reason;
-use crate::mcp::tools::take_snapshot::accessibility_tree;
-use crate::mcp::tools::take_snapshot::assign_uids;
-use crate::mcp::tools::take_snapshot::format_tree;
 
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_millis(5000);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -94,14 +89,11 @@ pub async fn fill(
     value,
     include_snapshot,
   }): Parameters<FillRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   if !tool_context.has_snapshot(page_id).await {
-    return Err(ErrorData::invalid_params(
-      format!("No snapshot found for page {page_id}. Use take_snapshot to capture one."),
-      None,
-    ));
+    anyhow::bail!("No snapshot found for page {page_id}. Use take_snapshot to capture one.");
   }
 
   let node = tool_context
@@ -130,29 +122,23 @@ pub async fn fill(
   )
   .await?;
 
-  let mut text = "Successfully filled out the element".to_owned();
-  if include_snapshot.unwrap_or(false) {
-    text.push_str("\n## Latest page snapshot\n");
-    text.push_str(&snapshot(&tool_context, page_id, &page).await?);
-  }
-
-  Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+  Ok(
+    ToolOutput::text("Successfully filled out the element")
+      .with_snapshot(include_snapshot.unwrap_or(false)),
+  )
 }
 
 pub(crate) fn unknown_uid(
   uid: &str,
   page_id: f64,
-) -> ErrorData {
-  ErrorData::invalid_params(
-    format!("Element uid \"{uid}\" not found on page {page_id}."),
-    None,
-  )
+) -> anyhow::Error {
+  anyhow::anyhow!("Element uid \"{uid}\" not found on page {page_id}.")
 }
 
 pub(crate) async fn has_option_children(
   page: &Page,
   backend_node_id: i64,
-) -> Result<bool, ErrorData> {
+) -> anyhow::Result<bool> {
   let described = page
     .execute(
       DescribeNodeParams::builder()
@@ -160,8 +146,7 @@ pub(crate) async fn has_option_children(
         .depth(-1)
         .build(),
     )
-    .await
-    .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+    .await?;
 
   let mut stack = described.result.node.children.unwrap_or_default();
   while let Some(node) = stack.pop() {
@@ -183,28 +168,22 @@ pub(crate) async fn fill_element(
   deadline: tokio::time::Instant,
   uid: &str,
   is_combobox_select: bool,
-) -> Result<(), ErrorData> {
+) -> anyhow::Result<()> {
   loop {
     match attempt(page, backend_node_id, value, is_combobox_select).await {
       Ok(()) => return Ok(()),
       Err(failure) if failure.vanished => {
-        return Err(ErrorData::invalid_params(
-          format!("Element with uid {uid} no longer exists on the page."),
-          None,
-        ));
+        anyhow::bail!("Element with uid {uid} no longer exists on the page.");
       }
       Err(failure) if failure.retryable && tokio::time::Instant::now() < deadline => {
         let next = (tokio::time::Instant::now() + POLL_INTERVAL).min(deadline);
         tokio::time::sleep_until(next).await;
       }
       Err(failure) => {
-        return Err(ErrorData::internal_error(
-          format!(
-            "Failed to interact with the element with uid {uid}. {}",
-            failure.reason
-          ),
-          None,
-        ));
+        anyhow::bail!(
+          "Failed to interact with the element with uid {uid}. {}",
+          failure.reason
+        );
       }
     }
   }
@@ -313,21 +292,4 @@ async fn fill_object(
     Some(exception) => Err(exception_reason(exception)),
     None => Ok(()),
   }
-}
-
-pub(crate) async fn snapshot(
-  tool_context: &ToolContext,
-  page_id: f64,
-  page: &Page,
-) -> Result<String, ErrorData> {
-  let nodes = accessibility_tree(page)
-    .await
-    .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
-
-  let (snapshot_id, previous_uids) = tool_context.begin_snapshot(page_id).await;
-  let (root, snapshot) = assign_uids(&nodes, snapshot_id, false, previous_uids);
-  let text = format_tree(root.as_ref(), false);
-  tool_context.store_snapshot(page_id, snapshot).await;
-
-  Ok(text)
 }

@@ -9,16 +9,13 @@ use chromiumoxide::cdp::browser_protocol::input::MouseButton;
 use chromiumoxide::cdp::browser_protocol::page::EventFileChooserOpened;
 use chromiumoxide::cdp::browser_protocol::page::SetInterceptFileChooserDialogParams;
 use futures_util::StreamExt;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
 use crate::mcp::tools::click::clickable_point;
+use crate::mcp::tools::common::ToolOutput;
 use crate::mcp::tools::drag::dispatch_mouse;
-use crate::mcp::tools::fill::snapshot;
 use crate::mcp::tools::fill::unknown_uid;
 
 const FILE_CHOOSER_TIMEOUT: Duration = Duration::from_millis(3000);
@@ -48,14 +45,11 @@ pub async fn upload_file(
     file_paths,
     include_snapshot,
   }): Parameters<UploadFileRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   if !tool_context.has_snapshot(page_id).await {
-    return Err(ErrorData::invalid_params(
-      format!("No snapshot found for page {page_id}. Use take_snapshot to capture one."),
-      None,
-    ));
+    anyhow::bail!("No snapshot found for page {page_id}. Use take_snapshot to capture one.");
   }
 
   let node_id = tool_context
@@ -72,13 +66,10 @@ pub async fn upload_file(
     upload_through_chooser(&page, backend_node_id, &file_paths).await?;
   }
 
-  let mut text = format!("File uploaded from {}.", file_paths.join(", "));
-  if include_snapshot.unwrap_or(false) {
-    text.push_str("\n## Latest page snapshot\n");
-    text.push_str(&snapshot(&tool_context, page_id, &page).await?);
-  }
-
-  Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+  Ok(
+    ToolOutput::text(format!("File uploaded from {}.", file_paths.join(", ")))
+      .with_snapshot(include_snapshot.unwrap_or(false)),
+  )
 }
 
 async fn set_files(
@@ -103,23 +94,19 @@ async fn upload_through_chooser(
   page: &chromiumoxide::Page,
   backend_node_id: BackendNodeId,
   file_paths: &[String],
-) -> Result<(), ErrorData> {
+) -> anyhow::Result<()> {
   // The chooser event only fires while a click is in flight, so the
   // subscription has to exist before the click is dispatched.
-  let mut chooser = page
-    .event_listener::<EventFileChooserOpened>()
-    .await
-    .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+  let mut chooser = page.event_listener::<EventFileChooserOpened>().await?;
 
   page
     .execute(
       SetInterceptFileChooserDialogParams::builder()
         .enabled(true)
         .build()
-        .map_err(|error| ErrorData::internal_error(error, None))?,
+        .map_err(anyhow::Error::msg)?,
     )
-    .await
-    .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+    .await?;
 
   let outcome = async {
     click(page, backend_node_id).await?;
@@ -142,12 +129,12 @@ async fn upload_through_chooser(
       SetInterceptFileChooserDialogParams::builder()
         .enabled(false)
         .build()
-        .map_err(|error| ErrorData::internal_error(error, None))?,
+        .map_err(anyhow::Error::msg)?,
     )
     .await;
 
   outcome?;
-  disabled.map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+  disabled?;
 
   Ok(())
 }
@@ -155,7 +142,7 @@ async fn upload_through_chooser(
 async fn click(
   page: &chromiumoxide::Page,
   backend_node_id: BackendNodeId,
-) -> Result<(), ErrorData> {
+) -> anyhow::Result<()> {
   page
     .execute(
       DescribeNodeParams::builder()
@@ -163,8 +150,7 @@ async fn click(
         .depth(100)
         .build(),
     )
-    .await
-    .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+    .await?;
 
   page
     .execute(
@@ -172,12 +158,11 @@ async fn click(
         .backend_node_id(backend_node_id)
         .build(),
     )
-    .await
-    .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+    .await?;
 
   let point = clickable_point(page, backend_node_id)
     .await
-    .map_err(|error| ErrorData::internal_error(error, None))?;
+    .map_err(anyhow::Error::msg)?;
 
   dispatch_mouse(
     page,
@@ -186,8 +171,7 @@ async fn click(
     MouseButton::None,
     0,
   )
-  .await
-  .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+  .await?;
 
   dispatch_mouse(
     page,
@@ -196,8 +180,7 @@ async fn click(
     MouseButton::Left,
     1,
   )
-  .await
-  .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+  .await?;
 
   dispatch_mouse(
     page,
@@ -206,15 +189,13 @@ async fn click(
     MouseButton::Left,
     0,
   )
-  .await
-  .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+  .await?;
 
   Ok(())
 }
 
-fn upload_failure() -> ErrorData {
-  ErrorData::internal_error(
-    "Failed to upload file. The element could not accept the file directly, and clicking it did not trigger a file chooser.",
-    None,
+fn upload_failure() -> anyhow::Error {
+  anyhow::anyhow!(
+    "Failed to upload file. The element could not accept the file directly, and clicking it did not trigger a file chooser."
   )
 }

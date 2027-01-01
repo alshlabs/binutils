@@ -19,14 +19,11 @@ use chromiumoxide::cdp::browser_protocol::network::EmulateNetworkConditionsParam
 use chromiumoxide::cdp::browser_protocol::network::Headers;
 use chromiumoxide::cdp::browser_protocol::network::SetExtraHttpHeadersParams;
 use chromiumoxide::cdp::browser_protocol::network::SetUserAgentOverrideParams;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
-use crate::mcp::tools::common::internal;
+use crate::mcp::tools::common::ToolOutput;
 
 #[derive(Debug, Clone, Copy, serde::Deserialize, schemars::JsonSchema)]
 pub enum NetworkConditions {
@@ -97,7 +94,7 @@ pub async fn emulate(
     viewport,
     extra_http_headers,
   }): Parameters<EmulateRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   let geolocation = geolocation.as_deref().map(parse_geolocation).transpose()?;
@@ -112,8 +109,7 @@ pub async fn emulate(
   let cpu_throttling_rate = cpu_throttling_rate.unwrap_or(1.0);
   page
     .execute(SetCpuThrottlingRateParams::new(cpu_throttling_rate))
-    .await
-    .map_err(internal)?;
+    .await?;
 
   let geolocation = geolocation.map_or_else(
     || SetGeolocationOverrideParams::builder().build(),
@@ -125,20 +121,19 @@ pub async fn emulate(
         .build()
     },
   );
-  page.execute(geolocation).await.map_err(internal)?;
+  page.execute(geolocation).await?;
 
   let user_agent = match user_agent.filter(|value| !value.is_empty()) {
     Some(user_agent) => user_agent,
-    None => tool_context
-      .with_browser(async |browser| browser.user_agent().await)
-      .await
-      .map_err(internal)?
-      .map_err(internal)?,
+    None => {
+      tool_context
+        .with_browser(async |browser| browser.user_agent().await)
+        .await??
+    }
   };
   page
     .execute(SetUserAgentOverrideParams::new(user_agent))
-    .await
-    .map_err(internal)?;
+    .await?;
 
   let color_scheme = match color_scheme {
     Some(ColorScheme::Dark) => "dark",
@@ -151,8 +146,7 @@ pub async fn emulate(
       media: None,
       features: Some(features),
     })
-    .await
-    .map_err(internal)?;
+    .await?;
 
   if let Some(viewport) = viewport {
     let screen_orientation = if viewport.landscape {
@@ -167,21 +161,18 @@ pub async fn emulate(
       .mobile(viewport.mobile)
       .screen_orientation(screen_orientation)
       .build()
-      .map_err(|error| ErrorData::internal_error(error, None))?;
-    page.execute(params).await.map_err(internal)?;
+      .map_err(anyhow::Error::msg)?;
+    page.execute(params).await?;
     page
       .execute(SetTouchEmulationEnabledParams::new(viewport.touch))
-      .await
-      .map_err(internal)?;
+      .await?;
   } else {
     page
       .execute(ClearDeviceMetricsOverrideParams::default())
-      .await
-      .map_err(internal)?;
+      .await?;
     page
       .execute(SetTouchEmulationEnabledParams::new(false))
-      .await
-      .map_err(internal)?;
+      .await?;
   }
 
   if let Some(headers) = headers {
@@ -191,21 +182,16 @@ pub async fn emulate(
         .map(|(name, value)| (name.to_lowercase(), serde_json::Value::String(value)))
         .collect::<serde_json::Map<String, serde_json::Value>>(),
     );
-    page
-      .execute(SetExtraHttpHeadersParams { headers })
-      .await
-      .map_err(internal)?;
+    page.execute(SetExtraHttpHeadersParams { headers }).await?;
   }
 
-  Ok(CallToolResult::success(vec![ContentBlock::text(
-    "Emulation configured successfully",
-  )]))
+  Ok(ToolOutput::text("Emulation configured successfully"))
 }
 
 async fn emulate_network(
   page: &Page,
   network_conditions: Option<NetworkConditions>,
-) -> Result<(), ErrorData> {
+) -> anyhow::Result<()> {
   let (offline, latency, download_throughput, upload_throughput) = match network_conditions {
     None => (false, 0.0, -1.0, -1.0),
     Some(NetworkConditions::Offline) => (true, 0.0, 0.0, 0.0),
@@ -219,7 +205,7 @@ async fn emulate_network(
   #[allow(deprecated)]
   let params =
     EmulateNetworkConditionsParams::new(offline, latency, download_throughput, upload_throughput);
-  page.execute(params).await.map_err(internal)?;
+  page.execute(params).await?;
 
   Ok(())
 }
@@ -238,7 +224,7 @@ struct Viewport {
   landscape: bool,
 }
 
-fn parse_geolocation(value: &str) -> Result<Geolocation, ErrorData> {
+fn parse_geolocation(value: &str) -> anyhow::Result<Geolocation> {
   let (latitude, longitude) = value.split_once(',').ok_or_else(|| {
     invalid_value(
       value,
@@ -274,7 +260,7 @@ fn parse_geolocation(value: &str) -> Result<Geolocation, ErrorData> {
   })
 }
 
-fn parse_viewport(value: &str) -> Result<Viewport, ErrorData> {
+fn parse_viewport(value: &str) -> anyhow::Result<Viewport> {
   let mut segments = value.split(',');
   let dimensions = segments.next().unwrap_or_default();
   let tags = segments.collect::<Vec<_>>();
@@ -333,7 +319,7 @@ fn parse_dimension(
   segment: &str,
   name: &str,
   value: &str,
-) -> Result<i64, ErrorData> {
+) -> anyhow::Result<i64> {
   let dimension = segment.parse::<f64>().map_err(|_| {
     invalid_value(
       value,
@@ -354,7 +340,7 @@ fn parse_dimension(
   Ok(dimension)
 }
 
-fn parse_headers(value: &str) -> Result<BTreeMap<String, String>, ErrorData> {
+fn parse_headers(value: &str) -> anyhow::Result<BTreeMap<String, String>> {
   let json = if value.is_empty() { "{}" } else { value };
   let parsed = serde_json::from_str::<serde_json::Value>(json)
     .map_err(|error| invalid_value(json, &format!("Invalid JSON for headers: {error}")))?;
@@ -378,9 +364,6 @@ fn parse_headers(value: &str) -> Result<BTreeMap<String, String>, ErrorData> {
 fn invalid_value(
   value: &str,
   reason: &str,
-) -> ErrorData {
-  ErrorData::invalid_params(
-    format!("Invalid emulation option \"{value}\": {reason}"),
-    None,
-  )
+) -> anyhow::Error {
+  anyhow::anyhow!("Invalid emulation option \"{value}\": {reason}")
 }

@@ -1,11 +1,10 @@
 use chromiumoxide::Page;
-use rmcp::ErrorData;
+use chromiumoxide::cdp::browser_protocol::target::TargetInfo;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
+use crate::mcp::tools::common::ToolOutput;
 
 const TITLE_MAX_LENGTH: usize = 50;
 
@@ -14,34 +13,24 @@ const TITLE_MAX_LENGTH: usize = 50;
 pub struct ListPagesRequest {}
 
 pub async fn list_pages(
-  tool_context: ToolContext,
+  _tool_context: ToolContext,
   Parameters(ListPagesRequest {}): Parameters<ListPagesRequest>,
-) -> Result<CallToolResult, ErrorData> {
-  Ok(CallToolResult::success(vec![ContentBlock::text(
-    page_list(&tool_context).await?,
-  )]))
+) -> anyhow::Result<ToolOutput> {
+  Ok(ToolOutput::from_content(Vec::new()).with_pages())
 }
 
 // Shared with select_page, which reports the same list so the caller sees which
 // page the call just selected.
-pub(crate) async fn page_list(tool_context: &ToolContext) -> Result<String, ErrorData> {
-  let pages = tool_context
-    .browser_pages()
-    .await
-    .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
-
-  let mut lines = Vec::new();
-  if let Some(notice) = tool_context.take_restart_notice().await {
-    lines.push(notice.to_owned());
-  }
+pub(crate) async fn page_list(tool_context: &ToolContext) -> anyhow::Result<String> {
+  let pages = tool_context.browser_pages().await?;
 
   if pages.is_empty() {
-    lines.push("No pages found.".to_owned());
-    return Ok(lines.join("\n"));
+    return Ok("No pages found.".to_owned());
   }
 
+  let targets = tool_context.target_infos().await?;
   let selected = tool_context.selected_page().await;
-  lines.push("## Pages".to_owned());
+  let mut lines = vec!["## Pages".to_owned()];
 
   for (id, page) in pages {
     let marker = if Some(id) == selected {
@@ -50,29 +39,43 @@ pub(crate) async fn page_list(tool_context: &ToolContext) -> Result<String, Erro
       ""
     };
 
-    lines.push(format!("{id}: {}{marker}", label(&page).await));
+    let label = label(&page, targets.get(page.target_id().inner())).await;
+    lines.push(format!("{id}: {label}{marker}"));
   }
 
   Ok(lines.join("\n"))
 }
 
-async fn label(page: &Page) -> String {
+async fn label(
+  page: &Page,
+  target: Option<&TargetInfo>,
+) -> String {
   let url = page.url().await.ok().flatten().unwrap_or_default();
+  let title = target
+    .map(|target| target.title.as_str())
+    .filter(|title| !title.trim().is_empty() && !is_placeholder_title(title, &url))
+    .map(str::trim);
 
-  match title(page).await {
-    Some(title) if !title.trim().is_empty() => format!("{} ({url})", truncate(title.trim())),
-    _ => url,
+  match title {
+    Some(title) => format!("{} ({url})", truncate(title)),
+    None => url,
   }
 }
 
-// A page whose session is not ready yet, or that has no document, simply has no
-// title to show; the URL still identifies it.
-async fn title(page: &Page) -> Option<String> {
-  page
-    .evaluate_expression("document.title")
-    .await
-    .ok()
-    .and_then(|result| result.into_value::<String>().ok())
+fn is_placeholder_title(
+  title: &str,
+  url: &str,
+) -> bool {
+  if title == url {
+    return true;
+  }
+  let Some(without_scheme) = url
+    .strip_prefix("http://")
+    .or_else(|| url.strip_prefix("https://"))
+  else {
+    return false;
+  };
+  title == without_scheme || title == without_scheme.trim_end_matches('/')
 }
 
 fn truncate(title: &str) -> String {

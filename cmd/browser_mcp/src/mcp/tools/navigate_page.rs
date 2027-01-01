@@ -8,16 +8,13 @@ use chromiumoxide::cdp::browser_protocol::page::NavigateToHistoryEntryParams;
 use chromiumoxide::cdp::browser_protocol::page::ReloadParams;
 use chromiumoxide::cdp::browser_protocol::page::RemoveScriptToEvaluateOnNewDocumentParams;
 use chromiumoxide::error::CdpError;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
 use crate::mcp::tools::common::DialogAction;
 use crate::mcp::tools::common::NavigationType;
-use crate::mcp::tools::common::internal;
+use crate::mcp::tools::common::ToolOutput;
 use crate::mcp::tools::handle_dialog::DialogResponse;
 use crate::mcp::tools::handle_dialog::DialogWatcher;
 
@@ -60,21 +57,15 @@ pub async fn navigate_page(
     handle_before_unload,
     timeout,
   }): Parameters<NavigatePageRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   let Some(r#type) = r#type.or_else(|| url.as_ref().map(|_| NavigationType::Url)) else {
-    return Err(ErrorData::invalid_params(
-      "Either URL or a type is required.",
-      None,
-    ));
+    anyhow::bail!("Either URL or a type is required.");
   };
 
   if matches!(r#type, NavigationType::Url) && url.is_none() {
-    return Err(ErrorData::invalid_params(
-      "A URL is required for navigation of type=url.",
-      None,
-    ));
+    anyhow::bail!("A URL is required for navigation of type=url.");
   }
 
   let timeout = timeout
@@ -87,8 +78,7 @@ pub async fn navigate_page(
     Some(source) => Some(
       page
         .evaluate_on_new_document(AddScriptToEvaluateOnNewDocumentParams::new(source.clone()))
-        .await
-        .map_err(internal)?,
+        .await?,
     ),
     None => None,
   };
@@ -96,8 +86,13 @@ pub async fn navigate_page(
   // Only a beforeunload dialog is auto-answered here; the navigation options
   // leave every other dialog kind to handle_dialog.
   let before_unload = handle_before_unload.unwrap_or(DialogAction::Accept);
+  let dialog = tool_context
+    .page_dialog(page_id)
+    .await
+    .ok_or_else(|| anyhow::anyhow!("No page found with id {page_id}"))?;
   let watcher = DialogWatcher::start(
     page.clone(),
+    dialog,
     match before_unload {
       DialogAction::Accept => DialogResponse::Accept,
       DialogAction::Dismiss => DialogResponse::Dismiss,
@@ -145,14 +140,9 @@ pub async fn navigate_page(
         DialogAction::Dismiss => "Dismissed",
       }
     ));
-    // The watcher that tracks dialogs for handle_dialog also saw this one, but
-    // it is already resolved, so it must not read as still open.
-    tool_context.clear_dialog(page_id).await;
   }
 
-  Ok(CallToolResult::success(vec![ContentBlock::text(
-    lines.join("\n"),
-  )]))
+  Ok(ToolOutput::text(lines.join("\n")))
 }
 
 enum Action {

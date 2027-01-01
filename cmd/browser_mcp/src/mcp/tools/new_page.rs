@@ -3,14 +3,12 @@ use std::time::Duration;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::target::CreateBrowserContextParams;
 use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
 use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
-use crate::mcp::tools::common::internal;
+use crate::mcp::tools::common::ToolOutput;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -39,7 +37,7 @@ pub async fn new_page(
     isolated_context,
     timeout,
   }): Parameters<NewPageRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let timeout = timeout
     .filter(|millis| *millis > 0)
     .map(|millis| Duration::from_millis(millis.unsigned_abs()));
@@ -55,9 +53,7 @@ pub async fn new_page(
               .create_browser_context(CreateBrowserContextParams::default())
               .await
           })
-          .await
-          .map_err(internal)?
-          .map_err(internal)?;
+          .await??;
         tool_context.set_isolated_context(name, id.clone()).await;
         id
       },
@@ -74,23 +70,16 @@ pub async fn new_page(
       };
       browser.new_page(params).await
     })
-    .await
-    .map_err(internal)?
-    .map_err(internal)?;
+    .await??;
 
   settle(&page, &url, background, timeout).await;
 
   let id = tool_context.register_page(page.clone()).await;
   let url = page.url().await.ok().flatten().unwrap_or_default();
 
-  let mut content = Vec::new();
-  if let Some(notice) = tool_context.take_restart_notice().await {
-    content.push(ContentBlock::text(notice));
-  }
-  content.push(ContentBlock::text(
+  Ok(ToolOutput::from_content(vec![ContentBlock::text(
     serde_json::json!({ "id": id, "url": url }).to_string(),
-  ));
-  Ok(CallToolResult::success(content))
+  )]))
 }
 
 async fn settle(

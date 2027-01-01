@@ -8,16 +8,11 @@ use chromiumoxide::cdp::browser_protocol::dom::ScrollIntoViewIfNeededParams;
 use chromiumoxide::layout::ElementQuad;
 use chromiumoxide::layout::Point;
 use chromiumoxide::types::ClickOptions;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::ToolContext;
-use crate::mcp::tools::take_snapshot::accessibility_tree;
-use crate::mcp::tools::take_snapshot::assign_uids;
-use crate::mcp::tools::take_snapshot::format_tree;
+use crate::mcp::tools::common::ToolOutput;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_millis(5000);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -43,25 +38,17 @@ pub async fn click(
     dbl_click,
     include_snapshot,
   }): Parameters<ClickRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   if !tool_context.has_snapshot(page_id).await {
-    return Err(ErrorData::invalid_params(
-      format!("No snapshot found for page {page_id}. Use take_snapshot to capture one."),
-      None,
-    ));
+    anyhow::bail!("No snapshot found for page {page_id}. Use take_snapshot to capture one.");
   }
 
   let backend_node_id = tool_context
     .backend_node_for_uid(page_id, &uid)
     .await
-    .ok_or_else(|| {
-      ErrorData::invalid_params(
-        format!("Element uid \"{uid}\" not found on page {page_id}."),
-        None,
-      )
-    })?;
+    .ok_or_else(|| anyhow::anyhow!("Element uid \"{uid}\" not found on page {page_id}."))?;
 
   let click_count = if dbl_click.unwrap_or(false) { 2 } else { 1 };
   let deadline = tokio::time::Instant::now() + DEFAULT_TIMEOUT;
@@ -74,13 +61,7 @@ pub async fn click(
     "Successfully clicked on the element"
   };
 
-  let mut text = text.to_owned();
-  if include_snapshot.unwrap_or(false) {
-    text.push_str("\n## Latest page snapshot\n");
-    text.push_str(&snapshot(&tool_context, page_id, &page).await?);
-  }
-
-  Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+  Ok(ToolOutput::text(text).with_snapshot(include_snapshot.unwrap_or(false)))
 }
 
 async fn click_element(
@@ -89,28 +70,22 @@ async fn click_element(
   click_count: i64,
   deadline: tokio::time::Instant,
   uid: &str,
-) -> Result<(), ErrorData> {
+) -> anyhow::Result<()> {
   loop {
     match attempt(page, backend_node_id, click_count).await {
       Ok(()) => return Ok(()),
       Err(failure) if failure.vanished => {
-        return Err(ErrorData::invalid_params(
-          format!("Element with uid {uid} no longer exists on the page."),
-          None,
-        ));
+        anyhow::bail!("Element with uid {uid} no longer exists on the page.");
       }
       Err(failure) if failure.retryable && tokio::time::Instant::now() < deadline => {
         let next = (tokio::time::Instant::now() + POLL_INTERVAL).min(deadline);
         tokio::time::sleep_until(next).await;
       }
       Err(failure) => {
-        return Err(ErrorData::internal_error(
-          format!(
-            "Failed to interact with the element with uid {uid}. {}",
-            failure.reason
-          ),
-          None,
-        ));
+        anyhow::bail!(
+          "Failed to interact with the element with uid {uid}. {}",
+          failure.reason
+        );
       }
     }
   }
@@ -216,21 +191,4 @@ pub(crate) async fn clickable_point(
     .map(|quad| quad.quad_center())
     .next()
     .ok_or_else(|| "Node is either not visible or not an HTMLElement".to_owned())
-}
-
-async fn snapshot(
-  tool_context: &ToolContext,
-  page_id: f64,
-  page: &Page,
-) -> Result<String, ErrorData> {
-  let nodes = accessibility_tree(page)
-    .await
-    .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
-
-  let (snapshot_id, previous_uids) = tool_context.begin_snapshot(page_id).await;
-  let (root, snapshot) = assign_uids(&nodes, snapshot_id, false, previous_uids);
-  let text = format_tree(root.as_ref(), false);
-  tool_context.store_snapshot(page_id, snapshot).await;
-
-  Ok(text)
 }

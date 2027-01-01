@@ -1,6 +1,4 @@
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
 use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
@@ -8,6 +6,7 @@ use super::performance_trace;
 use crate::mcp::tool_context::RecordedTrace;
 use crate::mcp::tool_context::ToolContext;
 use crate::mcp::tool_context::TraceInsightSet;
+use crate::mcp::tools::common::ToolOutput;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -31,23 +30,23 @@ pub async fn performance_analyze_insight(
     insight_set_id,
     insight_name,
   }): Parameters<PerformanceAnalyzeInsightRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let _ = tool_context.require_page(page_id).await?;
 
   let Some(trace) = tool_context.last_recorded_trace().await else {
-    return Ok(CallToolResult::success(vec![ContentBlock::text(
+    return Ok(ToolOutput::text(
       "No recorded traces found. Record a performance trace so you have Insights to analyze.",
-    )]));
+    ));
   };
 
   if trace.insights.is_empty() {
-    return Ok(CallToolResult::success(vec![ContentBlock::text(
+    return Ok(ToolOutput::text(
       "No Performance insights are available for this trace.",
-    )]));
+    ));
   }
 
   let Some(set) = performance_trace::insight_set(&trace, &insight_set_id) else {
-    return Ok(CallToolResult::success(
+    return Ok(ToolOutput::from_content(
       describe_missing_insight_set(&trace, &insight_set_id)
         .into_iter()
         .map(ContentBlock::text)
@@ -61,7 +60,7 @@ pub async fn performance_analyze_insight(
       .values()
       .find(|insight| insight.name == insight_name)
   }) else {
-    return Ok(CallToolResult::success(
+    return Ok(ToolOutput::from_content(
       describe_missing_insight(&set, &insight_name)
         .into_iter()
         .map(ContentBlock::text)
@@ -69,7 +68,7 @@ pub async fn performance_analyze_insight(
     ));
   };
 
-  Ok(CallToolResult::success(
+  Ok(ToolOutput::from_content(
     vec![
       format!(
         "Insight \"{}\" for insight set \"{}\":",

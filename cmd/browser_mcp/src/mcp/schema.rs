@@ -1,3 +1,5 @@
+use rmcp::model::Tool;
+use rmcp::model::ToolAnnotations;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -5,6 +7,27 @@ use crate::mcp::tools::common::DESCRIPTIONS;
 use crate::mcp::tools::common::ITEM_DESCRIPTIONS;
 use crate::mcp::tools::common::MIN_ITEMS;
 use crate::mcp::tools::common::NUMERIC_BOUNDS;
+
+pub fn annotate(
+  tool: &mut Tool,
+  read_only: bool,
+) {
+  let name = tool.name.replace('_', " ");
+  let mut title = String::new();
+  let mut chars = name.chars();
+  if let Some(first) = chars.next() {
+    title.extend(first.to_uppercase());
+    title.extend(chars);
+  }
+
+  tool.annotations = Some(ToolAnnotations::from_raw(
+    Some(title),
+    Some(read_only),
+    None,
+    None,
+    None,
+  ));
+}
 
 pub fn normalize(
   tool_name: &str,

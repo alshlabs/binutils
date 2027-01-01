@@ -2,20 +2,18 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
+use anyhow::Context as _;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::accessibility::AxNode;
 use chromiumoxide::cdp::browser_protocol::accessibility::AxValue;
 use chromiumoxide::cdp::browser_protocol::accessibility::GetFullAxTreeParams;
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
-use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use crate::mcp::tool_context::PageSnapshot;
 use crate::mcp::tool_context::SnapshotNode;
 use crate::mcp::tool_context::ToolContext;
-use crate::mcp::tools::common::internal;
+use crate::mcp::tools::common::ToolOutput;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -68,11 +66,11 @@ pub async fn take_snapshot(
     verbose,
     file_path,
   }): Parameters<TakeSnapshotRequest>,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   let page = tool_context.require_page(page_id).await?;
 
   let verbose = verbose.unwrap_or(false);
-  let nodes = accessibility_tree(&page).await.map_err(internal)?;
+  let nodes = accessibility_tree(&page).await?;
 
   let (snapshot_id, previous_uids) = tool_context.begin_snapshot(page_id).await;
   let (root, snapshot) = assign_uids(&nodes, snapshot_id, verbose, previous_uids);
@@ -88,7 +86,22 @@ pub async fn take_snapshot(
     None => text,
   };
 
-  Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+  Ok(ToolOutput::text(text))
+}
+
+pub(crate) async fn snapshot_text(
+  tool_context: &ToolContext,
+  page_id: f64,
+  page: &Page,
+) -> anyhow::Result<String> {
+  let nodes = accessibility_tree(page).await?;
+
+  let (snapshot_id, previous_uids) = tool_context.begin_snapshot(page_id).await;
+  let (root, snapshot) = assign_uids(&nodes, snapshot_id, false, previous_uids);
+  let text = format_tree(root.as_ref(), false);
+  tool_context.store_snapshot(page_id, snapshot).await;
+
+  Ok(text)
 }
 
 pub(crate) async fn accessibility_tree(
@@ -447,16 +460,16 @@ fn ensure_txt_extension(path: &str) -> PathBuf {
 async fn save(
   path: &Path,
   text: &str,
-) -> Result<(), ErrorData> {
+) -> anyhow::Result<()> {
   if let Some(parent) = path.parent()
     && !parent.as_os_str().is_empty()
   {
     tokio::fs::create_dir_all(parent)
       .await
-      .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+      .with_context(|| format!("could not create folder {}", parent.display()))?;
   }
 
   tokio::fs::write(path, text)
     .await
-    .map_err(|error| ErrorData::internal_error(error.to_string(), None))
+    .with_context(|| format!("could not write {}", path.display()))
 }

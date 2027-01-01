@@ -12,12 +12,10 @@ use chromiumoxide::cdp::browser_protocol::tracing::StreamFormat;
 use chromiumoxide::cdp::browser_protocol::tracing::TraceConfig;
 use chromiumoxide::error::CdpError;
 use futures_util::StreamExt as _;
-use rmcp::ErrorData;
 
 use crate::mcp::tool_context::RecordedTrace;
 use crate::mcp::tool_context::TraceInsight;
 use crate::mcp::tool_context::TraceInsightSet;
-use crate::mcp::tools::common::internal;
 
 pub const TRACE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -86,36 +84,20 @@ pub async fn start(
   page.execute(params).await.map(|_| ())
 }
 
-pub async fn stop(page: &Page) -> Result<Vec<u8>, ErrorData> {
+pub async fn stop(page: &Page) -> anyhow::Result<Vec<u8>> {
   // Tracing.end returns no result in this CDP revision; the payload arrives on
   // the tracingComplete event, so the listener must exist before end is sent.
-  let mut complete = page
-    .event_listener::<EventTracingComplete>()
-    .await
-    .map_err(internal)?;
+  let mut complete = page.event_listener::<EventTracingComplete>().await?;
 
-  page.execute(EndParams::default()).await.map_err(internal)?;
+  page.execute(EndParams::default()).await?;
 
   let event = tokio::time::timeout(TRACE_TIMEOUT, complete.next())
     .await
-    .map_err(|_| {
-      ErrorData::internal_error(
-        "Timed out waiting for the trace to be written.".to_owned(),
-        None,
-      )
-    })?
-    .ok_or_else(|| {
-      ErrorData::internal_error(
-        "The trace stream closed before it completed.".to_owned(),
-        None,
-      )
-    })?;
+    .map_err(|_| anyhow::anyhow!("Timed out waiting for the trace to be written."))?
+    .ok_or_else(|| anyhow::anyhow!("The trace stream closed before it completed."))?;
 
   let Some(handle) = event.stream.clone() else {
-    return Err(ErrorData::internal_error(
-      "The browser did not return a trace stream.".to_owned(),
-      None,
-    ));
+    anyhow::bail!("The browser did not return a trace stream.");
   };
 
   let raw = read_stream(page, &handle).await;
@@ -126,7 +108,7 @@ pub async fn stop(page: &Page) -> Result<Vec<u8>, ErrorData> {
 async fn read_stream(
   page: &Page,
   handle: &StreamHandle,
-) -> Result<Vec<u8>, ErrorData> {
+) -> anyhow::Result<Vec<u8>> {
   let mut raw = Vec::new();
 
   loop {
@@ -135,10 +117,9 @@ async fn read_stream(
         ReadParams::builder()
           .handle(handle.clone())
           .build()
-          .map_err(|error| ErrorData::internal_error(error, None))?,
+          .map_err(anyhow::Error::msg)?,
       )
-      .await
-      .map_err(internal)?;
+      .await?;
 
     let data = decode_chunk(&chunk.result.data, chunk.result.base64_encoded)?;
     raw.extend_from_slice(&data);
@@ -152,12 +133,10 @@ async fn read_stream(
 fn decode_chunk(
   data: &str,
   base64_encoded: Option<bool>,
-) -> Result<Vec<u8>, ErrorData> {
+) -> anyhow::Result<Vec<u8>> {
   if base64_encoded.unwrap_or(false) {
     use base64::Engine as _;
-    return base64::engine::general_purpose::STANDARD
-      .decode(data)
-      .map_err(|error| ErrorData::internal_error(error.to_string(), None));
+    return Ok(base64::engine::general_purpose::STANDARD.decode(data)?);
   }
 
   Ok(data.as_bytes().to_vec())

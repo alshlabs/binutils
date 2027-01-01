@@ -1,11 +1,10 @@
-use rmcp::ErrorData;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
 use rmcp::model::ContentBlock;
 use rmcp::schemars;
 
 use super::performance_start_trace;
 use crate::mcp::tool_context::ToolContext;
+use crate::mcp::tools::common::ToolOutput;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -23,11 +22,11 @@ pub async fn performance_stop_trace(
   Parameters(PerformanceStopTraceRequest { page_id, file_path }): Parameters<
     PerformanceStopTraceRequest,
   >,
-) -> Result<CallToolResult, ErrorData> {
+) -> anyhow::Result<ToolOutput> {
   if !tool_context.is_running_performance_trace().await {
-    return Ok(CallToolResult::success(vec![ContentBlock::text(
+    return Ok(ToolOutput::text(
       "No performance trace is currently running.",
-    )]));
+    ));
   }
 
   let page = tool_context.require_page(page_id).await?;
@@ -35,7 +34,7 @@ pub async fn performance_stop_trace(
   let lines =
     performance_start_trace::stop_and_record(&tool_context, &page, file_path.as_deref()).await?;
 
-  Ok(CallToolResult::success(
+  Ok(ToolOutput::from_content(
     lines.into_iter().map(ContentBlock::text).collect(),
   ))
 }
