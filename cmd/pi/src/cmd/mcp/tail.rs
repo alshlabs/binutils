@@ -172,6 +172,8 @@ impl<W: Write> Styled<W> {
     self.pending.drain(..=TIME_LEN);
     if entry.starts_with("started by ") {
       self.start_entry(time, GREEN, "● ")
+    } else if entry.starts_with("model=") {
+      self.start_entry(time, DIM, "")
     } else if entry == "done" {
       self.start_entry(time, GREEN, "✓ ")
     } else if entry == "aborted" || entry.starts_with("failed: ") {
@@ -260,6 +262,7 @@ mod tests {
 
   const LOG: &str = "\
 2027-01-01T03:05:12Z started by a (pid 1)
+2027-01-01T03:05:12Z model=p/m cwd=/a: b failed
 2027-01-01T03:05:13Z [thinking] hm
 2027-01-01T03:05:14Z [text] é\u{1b}[2Jone
 
@@ -291,6 +294,7 @@ mod tests {
   fn shows_local_times_and_no_control_characters() -> anyhow::Result<()> {
     let expected = "\
 14:05:12  ● started by a (pid 1)
+14:05:12  model=p/m cwd=/a: b failed
 14:05:13  hm
 14:05:14  é[2Jone
 
@@ -313,6 +317,7 @@ mod tests {
     let styled = style(LOG, LOG.len(), true)?;
     for expected in [
       "\u{1b}[2m14:05:12\u{1b}[0m  \u{1b}[32m● \u{1b}[0m\u{1b}[32mstarted by a (pid 1)\u{1b}[0m\n",
+      "  \u{1b}[2mmodel=p/m cwd=/a: b failed\u{1b}[0m\n",
       "  \u{1b}[2;3mhm\u{1b}[0m\n",
       "  é[2Jone\n",
       "  \u{1b}[36mbash\u{1b}[0m  a: b failed\n",

@@ -12,9 +12,9 @@
 //! used. Sessions are locked while a run is active. A new session whose first run saves no
 //! conversation is removed; other sessions are never deleted automatically.
 //!
-//! Each run appends to the session's `log`: who started it, tool calls, streamed text and
-//! thinking, and how it ended, with times in UTC. A starting server deletes the logs that weren't
-//! written to for 7 days.
+//! Each run appends to the session's `log`: who started it, its settings, tool calls, streamed
+//! text and thinking, and how it ended, with times in UTC. A starting server deletes the logs
+//! that weren't written to for 7 days.
 //!
 //! `--list` prints the sessions and whether they are running, which their locks tell. `--tail`
 //! and `--tail-raw` follow the log of a session until its run ends.
@@ -259,7 +259,14 @@ fn execute_run(
   let args = pi_args(&id, &dir, &meta, input.thinking.as_deref());
   let mut command = pi::pi_command(&pi.lib_dir);
   command.args(args).current_dir(&meta.cwd);
-  let result = call.log_run(&dir, |call| {
+  let settings = format!(
+    "model={} thinking={} read_only={} cwd={}",
+    meta.model,
+    input.thinking.as_deref().unwrap_or("default"),
+    meta.read_only,
+    meta.cwd
+  );
+  let result = call.log_run(&dir, &settings, |call| {
     run_pi(call, &mut command, &input.prompt, created.then_some(&id))
   });
   drop(lock);
@@ -1330,7 +1337,7 @@ cat > /dev/null
         receive(reader)?;
         let mut call = json!({
           "name": "run",
-          "arguments": {"prompt": "hi", "cwd": dir.path()},
+          "arguments": {"prompt": "hi", "cwd": dir.path(), "thinking": "low"},
           "_meta": {"progressToken": "t"},
         });
         rpc::write(&mut client_out, &rpc::request(2, "tools/call", &call))?;
@@ -1349,7 +1356,7 @@ cat > /dev/null
           .and_then(|text| text.strip_prefix("session_id: "))
           .with_context(|| response.to_string())?
           .to_owned();
-        call["arguments"]["session_id"] = json!(id);
+        call["arguments"] = json!({"prompt": "hi", "session_id": id});
         rpc::write(&mut client_out, &rpc::request(3, "tools/call", &call))?;
         let response = receive(reader)?;
         let log = subagent_mcp::log_path(&sessions.join(&id));
@@ -1363,11 +1370,19 @@ cat > /dev/null
         for line in text.lines() {
           entries.push(line.split_once("Z ").map_or(line, |(_, entry)| entry));
         }
+        let cwd = dunce::canonicalize(dir.path())?;
+        let settings = |thinking| {
+          format!(
+            "model=p/m thinking={thinking} read_only=false cwd={}",
+            cwd.display()
+          )
+        };
         let started = format!("started by a client (pid {})", std::process::id());
         assert_eq!(
           entries,
           [
             started.as_str(),
+            settings("low").as_str(),
             "[thinking] secret",
             "[text] let me look",
             "  now",
@@ -1377,6 +1392,7 @@ cat > /dev/null
             "[text] two",
             "done",
             started.as_str(),
+            settings("default").as_str(),
             "failed: pi failed (exit 3): broken",
           ]
         );

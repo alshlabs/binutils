@@ -11,9 +11,9 @@
 //! the first prompt. Sessions are locked while a run is active. Agents that can neither resume
 //! nor load a session get a new one on every run, and no session ID is returned.
 //!
-//! Each run appends to the session's `log`: who started it, tool calls, streamed text and
-//! thinking, and how it ended, with times in UTC. A starting server deletes the logs that weren't
-//! written to for 7 days.
+//! Each run appends to the session's `log`: who started it, its settings, tool calls, streamed
+//! text and thinking, and how it ended, with times in UTC. A starting server deletes the logs
+//! that weren't written to for 7 days.
 //!
 //! Permission requests are allowed, or with `read_only` rejected unless they are for a read or
 //! search. That only limits agents that ask.

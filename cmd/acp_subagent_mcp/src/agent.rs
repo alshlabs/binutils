@@ -82,7 +82,16 @@ impl Subagent for Agent {
       prompt: Some(input.prompt),
       state: State::default(),
     };
-    let result = call.log_run(&session.dir, |call| self.converse(call, &mut conversation));
+    let settings = format!(
+      "model={} thinking={} read_only={} cwd={}",
+      conversation.model.as_deref().unwrap_or("default"),
+      conversation.thinking.as_deref().unwrap_or("default"),
+      conversation.read_only,
+      conversation.cwd
+    );
+    let result = call.log_run(&session.dir, &settings, |call| {
+      self.converse(call, &mut conversation)
+    });
     RunExecution {
       result,
       session_id: session.finish(conversation.resumable()),

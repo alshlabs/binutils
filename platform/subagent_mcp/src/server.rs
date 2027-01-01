@@ -75,19 +75,23 @@ pub struct Call {
 }
 
 impl Call {
-  /// Logs a run in the folder of its session, from its start to how it ended. The session must
-  /// stay locked until this returns: the log has one writer, and a reader takes the end of the
-  /// lock for the end of the log.
+  /// Logs a run in the folder of its session, from its start and `settings` to how it ended. The
+  /// session must stay locked until this returns: the log has one writer, and a reader takes the
+  /// end of the lock for the end of the log.
   pub fn log_run(
     &mut self,
     session_dir: &Path,
+    settings: &str,
     run: impl FnOnce(&mut Call) -> Result<String, RunFailure>,
   ) -> Result<String, RunFailure> {
     let path = log_path(session_dir);
     self.log = Some(LogFile::open(path.clone()).map_err(|error| failure(&error))?);
     self.log_path = Some(path);
     let started = format!("started by {} (pid {})", self.client, std::process::id());
-    self.log_entry(&started).map_err(|error| failure(&error))?;
+    self
+      .log_entry(&started)
+      .and_then(|()| self.log_entry(settings))
+      .map_err(|error| failure(&error))?;
     let result = run(self);
     let logged = match &result {
       Ok(_) => self.log_entry("done"),
