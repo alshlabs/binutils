@@ -1,0 +1,67 @@
+name: Update Wrappers
+
+concurrency:
+  group: update-wrappers
+
+defaults:
+  run:
+    shell: bash
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 * * * *"
+
+permissions:
+  actions: write
+  contents: write
+
+jobs:
+  update:
+    name: ⬆️ Update dsh, claude and pi
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "main" }
+      - uses: taiki-e/install-action@v2
+        with: { tool: "just@1.60.0" }
+      - name: Update, Commit and Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -ex
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # One failed update must not hold back the others
+          failed=""
+          for name in dsh claude pi; do
+            if ! just --justfile "cmd/$name/justfile" update; then
+              failed="$failed $name"
+              git checkout -- "cmd/$name"
+              continue
+            fi
+            if git diff --quiet -- "cmd/$name"; then
+              continue
+            fi
+
+            case "$name" in
+              dsh) version="harness $(cat cmd/dsh/harness_version), Node.js $(cat cmd/dsh/node_version)" ;;
+              claude) version="Claude Code $(jq -r .version cmd/claude/manifest.json)" ;;
+              pi) version="Pi $(cat cmd/pi/pi_version)" ;;
+            esac
+            git commit -m "chore($name): update to $version" -- "cmd/$name"
+          done
+
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+            git push origin HEAD:main
+
+            # A push with GITHUB_TOKEN doesn't start the release workflow
+            gh workflow run release.yaml --ref main
+          fi
+
+          if [ -n "$failed" ]; then
+            echo "::error::Failed to update:$failed"
+            exit 1
+          fi

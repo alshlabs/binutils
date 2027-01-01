@@ -2,48 +2,94 @@
 
 Portable installs of AI coding tools, and small command line tools.
 
-- One native executable per tool, which updates itself (except `dsh`, `claude` and `pi`).
+- Install with `apt`, `dnf`, `brew` or `scoop`, or as a single binary that updates itself (except `dsh`, `claude` and `pi`).
 - Each harness ships with its own Node.js when it needs one, so `nvm`, `fnm` or a broken `corepack` can't take it away.
-- Everything lives in one folder. Delete it to uninstall.
 
 ## Install
 
-Each binary has its own [releases](https://github.com/alshlabs/binutils/releases), tagged `<name>-v<version>`, and a `<name>-latest` release that always holds the newest one. The steps below install `dsh`, which has a folder of its own; for `claude` or `pi`, replace `dsh` with that name in them. Every other tool is a single binary: extract it straight into `$HOME/.local/portobello`.
+Use a package manager for most tools. `dsh`, `acp-subagent-mcp` and `browser-mcp` aren't packaged yet, so use the [direct binary install](#direct-binary-install) for those.
 
-_**MacOS Users**: MacOS uses ancient CLI utils. You need to manually update them to the modern GNU coreutils. Get modern ones via [brew](https://formulae.brew.sh/formula/coreutils) or use [uutils/coreutils](https://github.com/uutils/coreutils)._
+### Package Managers
 
-_**Windows Users**: I recommend installing [MSYS2](https://www.msys2.org/), installing zsh, omzsh and [uutils/coreutils](https://github.com/uutils/coreutils). WSL2 is also alright if you're happy with the VM workflow that comes with it._
+Packages come from [alshdavid/packages](https://github.com/alshdavid/packages), and have the same names as the commands, except `claude`, which is `claude-code`. The examples install `git-ai`.
+
+#### Debian / Ubuntu
 
 ```bash
-# Also removes an older version
-rm -rf "$HOME/.local/portobello/dsh" && mkdir -p "$HOME/.local/portobello/dsh" "$HOME/.local/bin"
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://alshdavid.github.io/packages/alshdavid.asc | sudo tee /etc/apt/keyrings/alshdavid.asc >/dev/null
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/alshdavid.asc] mirror+https://alshdavid.github.io/packages/apt/mirrors.txt apt/" \
+  | sudo tee /etc/apt/sources.list.d/alshdavid.list
+sudo apt update
 
-# Linux AMD64
-curl -L --url https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-linux-amd64.tar.gz | tar -xzf - -C "$HOME/.local/portobello/dsh"
+# To install
+sudo apt install git-ai
+```
 
-# Linux ARM64
-curl -L --url https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-linux-arm64.tar.gz | tar -xzf - -C "$HOME/.local/portobello/dsh"
+#### Fedora / Amazon Linux 2023
 
-# MacOS ARM64
-curl -L --url https://github.com/alshlabs/binutils/releases/download/dsh-latest/dsh-macos-arm64.tar.gz | tar -xzf - -C "$HOME/.local/portobello/dsh"
+```bash
+sudo curl -fsSL -o /etc/yum.repos.d/alshdavid.repo https://alshdavid.github.io/packages/alshdavid.repo
 
-# If not already, add local/bin to PATH
+# To install
+sudo dnf install git-ai
+```
+
+#### macOS (Apple Silicon)
+
+```bash
+brew tap alshdavid/packages https://github.com/alshdavid/packages
+brew trust alshdavid/packages
+
+# To install
+brew install alshdavid/packages/git-ai
+```
+
+#### Windows
+
+Needs [Scoop](https://scoop.sh) and Git (`scoop install git`).
+
+```powershell
+scoop bucket add alshdavid https://github.com/alshdavid/packages
+
+# To install
+scoop install alshdavid/git-ai
+```
+
+Use the full name with `brew` and `scoop`, as they may have their own package of the same name. If a tool reports that `VCRUNTIME140.dll` is missing, install the Visual C++ runtime for [AMD64](https://aka.ms/vc14/vc_redist.x64.exe) or [ARM64](https://aka.ms/vc14/vc_redist.arm64.exe).
+
+### Direct Binary Install
+
+Every tool except `dsh`, `claude` and `pi` is a single binary that updates itself. Extract it into any folder on your `PATH` that you can write to:
+
+```bash
+# Linux and macOS
+mkdir -p "$HOME/.local/bin"
+curl -fL https://github.com/alshlabs/binutils/releases/download/git-ai-latest/git-ai-linux-amd64.tar.gz | tar -xzf - -C "$HOME/.local/bin"
+
+# If not already, add it to PATH in your ~/.bashrc or ~/.zshrc
 export PATH="$HOME/.local/bin:$PATH"
 
-# Link dsh there
-ln -sf "$HOME/.local/portobello/dsh/bin/dsh" "$HOME/.local/bin/dsh"
-
-# Then call it directly
-dsh
+# To update
+git-ai self-update
 ```
+
+Files are named `<name>-<os>-<arch>.tar.gz`, for `linux-amd64`, `linux-arm64`, `macos-arm64`, `windows-amd64` and `windows-arm64`. See [all releases](https://github.com/alshlabs/binutils/releases).
+
+`dsh`, `claude` and `pi` are more than one file, and each needs a folder of its own. See [`.docs/install`](.docs/install/README.md) for the steps, including Windows and multi-user installs.
 
 ## Update and Uninstall
 
-To update `dsh`, `claude` or `pi`, and what they ship with, run the install steps again. Every other binary updates itself with `<name> self-update`; `self-update --check` only reports whether an update is available. If a package manager installed it, `self-update` prints the command to run instead.
+| Installed with | Update | Uninstall |
+| --- | --- | --- |
+| `apt` | `sudo apt update && sudo apt install --only-upgrade <name>` | `sudo apt remove <name>` |
+| `dnf` | `sudo dnf upgrade <name>` | `sudo dnf remove <name>` |
+| `brew` | `brew upgrade alshdavid/packages/<name>` | `brew uninstall <name>` |
+| `scoop` | `scoop update <name>` | `scoop uninstall <name>` |
+| Direct, single binary | `<name> self-update` | Delete the binary |
+| Direct, `dsh`, `claude` or `pi` | Run the [install steps](.docs/install/README.md) again | Delete its folder, and any link to it |
 
-To uninstall, delete `$HOME/.local/portobello`, and the links to it in `$HOME/.local/bin`.
-
-Windows, multi-user and uninstall: [`.docs/install`](.docs/install/README.md).
+`self-update --check` only reports whether an update is available. If a package manager installed the tool, `self-update` prints the command to run instead.
 
 ## Harnesses
 
