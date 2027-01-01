@@ -145,11 +145,11 @@ Settings, credentials and sessions stay where Pi keeps them, by default `~/.pi/a
   *_<id>.jsonl   Pi's conversation
 ~/.cache/pi/notes/<repo>-<plan>/
   index.md       the state of a plan, kept by /pi-subagent-review-loop
-  tasks/         the brief of each task
+  tasks/         briefs, where the plan isn't enough
   notes/         facts that later tasks need, by subject
 ```
 
-The skill deletes the notes of a plan once it is finished. When a server starts, it deletes those in which nothing changed for 30 days. `--tidy` leaves them alone.
+Your plan can be anywhere, and the skill changes it only when you change a requirement. Its notes are working files that you don't have to read or edit. The skill deletes them once the plan is finished. When a server starts, it deletes those in which nothing changed for 30 days. `--tidy` leaves them alone.
 
 On Linux, Pi is a glibc build, so it won't run on musl distributions such as Alpine.
 
