@@ -6,6 +6,8 @@ pub struct Descriptions {
   pub run: String,
   pub list_models: String,
   pub list_sessions: String,
+  /// None if the agent can't compact a session, which leaves the tool out.
+  pub compact: Option<String>,
   /// The parameters of `run`.
   pub read_only: String,
   pub model: String,
@@ -22,65 +24,91 @@ pub(crate) fn tools_list(
   if !thinking_levels.is_empty() {
     thinking["enum"] = json!(thinking_levels);
   }
-  json!({
-    "tools": [
-      {
-        "name": "run",
-        "title": format!("Run {name}"),
-        "description": about.run,
-        "inputSchema": {
-          "$schema": "http://json-schema.org/draft-07/schema#",
-          "type": "object",
-          "properties": {
-            "prompt": {
-              "type": "string",
-              "minLength": 1,
-              "description": format!("Self-contained task for {name}"),
-            },
-            "session_id": {
-              "description": "Session ID to continue; omit to start a new session",
-              "type": "string",
-              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-            },
-            "cwd": {
-              "description": "Absolute working directory; defaults to the project. Fixed when the session is created",
-              "type": "string",
-            },
-            "read_only": {"description": about.read_only, "type": "boolean"},
-            "model": {
-              "description": about.model,
-              "type": "string",
-              "pattern": "^[^-\\s]\\S*$",
-            },
-            "thinking": thinking,
+  let session_id = |description: &str| {
+    json!({
+      "description": description,
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+    })
+  };
+  let mut tools = vec![
+    json!({
+      "name": "run",
+      "title": format!("Run {name}"),
+      "description": about.run,
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": format!("Self-contained task for {name}"),
           },
-          "required": ["prompt"],
+          "session_id": session_id("Session ID to continue; omit to start a new session"),
+          "cwd": {
+            "description": "Absolute working directory; defaults to the project. Fixed when the session is created",
+            "type": "string",
+          },
+          "read_only": {"description": about.read_only, "type": "boolean"},
+          "model": {
+            "description": about.model,
+            "type": "string",
+            "pattern": "^[^-\\s]\\S*$",
+          },
+          "thinking": thinking,
         },
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": true,
-          "openWorldHint": true,
+        "required": ["prompt"],
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true,
+      },
+      "execution": {"taskSupport": "forbidden"},
+    }),
+    json!({
+      "name": "list_models",
+      "title": format!("List {name} models"),
+      "description": about.list_models,
+      "inputSchema": {"type": "object", "properties": {}},
+      "annotations": {"readOnlyHint": true},
+      "execution": {"taskSupport": "forbidden"},
+    }),
+    json!({
+      "name": "list_sessions",
+      "title": format!("List {name} sessions"),
+      "description": about.list_sessions,
+      "inputSchema": {"type": "object", "properties": {}},
+      "annotations": {"readOnlyHint": true},
+      "execution": {"taskSupport": "forbidden"},
+    }),
+  ];
+  if let Some(compact) = &about.compact {
+    tools.push(json!({
+      "name": "compact",
+      "title": format!("Compact a {name} session"),
+      "description": compact,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": session_id("Session ID to compact"),
+          "instructions": {
+            "description": "What the summary must keep",
+            "type": "string",
+          },
         },
-        "execution": {"taskSupport": "forbidden"},
+        "required": ["session_id"],
       },
-      {
-        "name": "list_models",
-        "title": format!("List {name} models"),
-        "description": about.list_models,
-        "inputSchema": {"type": "object", "properties": {}},
-        "annotations": {"readOnlyHint": true},
-        "execution": {"taskSupport": "forbidden"},
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true,
       },
-      {
-        "name": "list_sessions",
-        "title": format!("List {name} sessions"),
-        "description": about.list_sessions,
-        "inputSchema": {"type": "object", "properties": {}},
-        "annotations": {"readOnlyHint": true},
-        "execution": {"taskSupport": "forbidden"},
-      },
-    ],
-  })
+      "execution": {"taskSupport": "forbidden"},
+    }));
+  }
+  json!({"tools": tools})
 }
 
 #[cfg(test)]
@@ -88,11 +116,12 @@ mod tests {
   use super::*;
 
   #[test]
-  fn lists_thinking_levels_only_when_they_are_known() {
-    let about = Descriptions {
+  fn lists_thinking_levels_and_compact_only_when_the_agent_has_them() {
+    let mut about = Descriptions {
       run: "delegate".to_owned(),
       list_models: String::new(),
       list_sessions: String::new(),
+      compact: None,
       read_only: String::new(),
       model: String::new(),
       thinking: "level".to_owned(),
@@ -110,5 +139,9 @@ mod tests {
       tools.pointer(thinking),
       Some(&json!({"description": "level", "type": "string"}))
     );
+    about.compact = Some("shrink".to_owned());
+    let tools = tools_list("pi", &[], &about);
+    assert_eq!(tools["tools"][3]["name"], "compact");
+    assert_eq!(tools["tools"][3]["description"], "shrink");
   }
 }

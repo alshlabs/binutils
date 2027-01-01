@@ -118,6 +118,11 @@ impl Stats {
     u128::from(self.output) * 1_000 / time.as_millis().max(1)
   }
 
+  /// The last known size of the context; none if pi never responded.
+  pub fn last_context(&self) -> Option<String> {
+    (self.context > 0).then(|| self.context())
+  }
+
   fn context(&self) -> String {
     let used = self.context;
     let percent = |limit| used.saturating_mul(100).checked_div(limit);

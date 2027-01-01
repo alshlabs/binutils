@@ -53,11 +53,13 @@ pi --mode mcp --install claude    # optional
 
 | Tool | |
 | --- | --- |
-| `run` | Gives Pi a task and returns its final answer and a session ID. |
+| `run` | Gives Pi a task and returns its final answer, a session ID and the size of its context. |
+| `compact` | Replaces the older messages of a session with a summary, to reduce its context. Returns the size before and after. |
 | `list_models` | Lists the models Pi can use, with the thinking levels each supports. |
 | `list_sessions` | Lists the 20 most recently used sessions, newest first. |
 
 - Pass `session_id` to `run` to continue a session with its context kept. Its `cwd`, `model` and `read_only` settings are fixed when it is created.
+- `compact` needs a `session_id`, and takes `instructions` on what the summary must keep. It can't compact a session that is running. The size after is Pi's estimate.
 - `read_only` only lets Pi read and search files, and turns off its MCP servers.
 - `thinking` can change on every run: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Pi uses the nearest level the model supports. Without it, a new session uses Pi's own setting and a continued one the level it last used.
 - Progress is sent as MCP progress notifications and written to the session's log, see [Watching sessions](#watching-sessions).

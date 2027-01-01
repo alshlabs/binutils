@@ -1,16 +1,20 @@
 //! `pi --mode mcp` is an MCP server over stdio that exposes tools for delegating work to pi:
-//! `run`, `list_models` and `list_sessions`. All of them talk to `pi --mode rpc`.
+//! `run`, `compact`, `list_models` and `list_sessions`. All of them talk to `pi --mode rpc`.
 //!
 //! `run` creates or resumes a session under `~/.cache/pi/sessions/<id>/`, starts
 //! `pi --mode rpc --session-dir <folder> --session-id <id> --model <model>` in the session's
 //! folder, sends it the prompt, streams progress as MCP progress notifications, closes pi's
-//! stdin once it has settled, and returns pi's final assistant text followed by the session ID.
+//! stdin once it has settled, and returns pi's final assistant text followed by the session ID
+//! and the size of the context.
 //! Dialogs of pi's extensions are cancelled, as nobody can answer them. A session's `meta.json`
 //! records its absolute `cwd`, `model`, `read_only` setting and a short label from its first
 //! prompt. `read_only` restricts pi to `read,grep,find,ls` and disables MCP on every run.
 //! `thinking` adds `--thinking <level>`; without it, a resumed session keeps the level it last
 //! used. Sessions are locked while a run is active. A new session whose first run saves no
 //! conversation is removed; other sessions are never deleted automatically.
+//!
+//! `compact` starts pi the same way on a session that isn't running, sends it `compact` instead
+//! of a prompt, and returns the size of the context before and after.
 //!
 //! Each run appends to the session's `log`: who started it, its settings, tool calls, streamed
 //! text and thinking, token usage, and how it ended, with times in UTC. A starting server deletes
@@ -63,6 +67,7 @@ use jiff::tz::TimeZone;
 use platform_rpc as rpc;
 use platform_subagent_mcp as subagent_mcp;
 use platform_subagent_mcp::Call;
+use platform_subagent_mcp::CompactInput;
 use platform_subagent_mcp::DeltaKind;
 use platform_subagent_mcp::Descriptions;
 use platform_subagent_mcp::LoopEnd;
@@ -103,12 +108,14 @@ use crate::pi;
 
 const DEFAULT_MODEL: &str = "prospecta/deepseek-flash";
 const PROMPT_ID: &str = "prompt";
+const COMPACT_ID: &str = "compact";
 const LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
 const SESSIONS_LIST_LIMIT: usize = 20;
 const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-const RUN_DESCRIPTION: &str = "Delegate a task to the pi coding agent and return its final answer. pi cannot see this conversation: a new session needs a self-contained prompt with file paths, constraints and the expected output. Pass session_id to follow up in the same session with its context kept. Use one session per task. Parallel sessions share the filesystem, so give parallel writers separate git worktrees through cwd.";
+const RUN_DESCRIPTION: &str = "Delegate a task to the pi coding agent and return its final answer. pi cannot see this conversation: a new session needs a self-contained prompt with file paths, constraints and the expected output. Pass session_id to follow up in the same session with its context kept. Returns the size of the context, which compact can reduce. Use one session per task. Parallel sessions share the filesystem, so give parallel writers separate git worktrees through cwd.";
+const COMPACT_DESCRIPTION: &str = "Reduce the context of a pi session that isn't running, by replacing its older messages with a summary. Use it before continuing a session whose context has become large. Details that the summary leaves out are lost to pi: name in instructions what it must keep. Returns the context size before and after.";
 const LIST_MODELS_DESCRIPTION: &str = "List the models pi can use, with the thinking levels each supports. Pass the first column to run's model parameter and one of the levels to its thinking parameter.";
 const LIST_SESSIONS_DESCRIPTION: &str = "List the 20 most recently used pi subagent sessions, newest first, with their ID, label, cwd, model, read_only setting and last_used_secs_ago. Pass a session's ID to run as session_id to continue it.";
 
@@ -214,6 +221,7 @@ impl Subagent for Pi {
       run: RUN_DESCRIPTION.to_owned(),
       list_models: LIST_MODELS_DESCRIPTION.to_owned(),
       list_sessions: LIST_SESSIONS_DESCRIPTION.to_owned(),
+      compact: Some(COMPACT_DESCRIPTION.to_owned()),
       read_only: "Only let pi read and search files (default false). Fixed when the session is created".to_owned(),
       model: format!("pi model, as provider/id (default {}); see list_models. Fixed when the session is created", self.model),
       thinking: "Thinking level; see list_models for what each model supports, as pi uses the nearest supported level. Defaults to pi's setting, or in a continued session to the level it last used".to_owned(),
@@ -225,7 +233,24 @@ impl Subagent for Pi {
     call: &mut Call,
     input: RunInput,
   ) -> RunExecution {
-    execute_run(call, self, &input)
+    let command = json!({"id": PROMPT_ID, "type": "prompt", "message": input.prompt});
+    execute_run(call, self, &input, command)
+  }
+
+  fn compact(
+    &self,
+    call: &mut Call,
+    input: CompactInput,
+  ) -> RunExecution {
+    let mut command = json!({"id": COMPACT_ID, "type": "compact"});
+    if let Some(instructions) = input.instructions {
+      command["customInstructions"] = json!(instructions);
+    }
+    let input = RunInput {
+      session_id: Some(input.session_id),
+      ..RunInput::default()
+    };
+    execute_run(call, self, &input, command)
   }
 
   fn list_models(
@@ -260,6 +285,7 @@ fn execute_run(
   call: &mut Call,
   pi: &Pi,
   input: &RunInput,
+  rpc_command: Value,
 ) -> RunExecution {
   let setup = match prepare_session(input, &pi.sessions_dir, &pi.model) {
     Ok(setup) => setup,
@@ -267,6 +293,7 @@ fn execute_run(
       return RunExecution {
         result: Err(RunFailure::Message(error)),
         session_id: None,
+        context: None,
       };
     }
   };
@@ -287,27 +314,28 @@ fn execute_run(
     meta.read_only,
     meta.cwd
   );
+  let mut used = Stats::new(Instant::now());
   let result = call.log_run(&dir, &settings, |call| {
-    run_pi(call, &mut command, &input.prompt, created.then_some(&id))
+    let new_session = created.then_some(&id);
+    run_pi(call, &mut command, rpc_command, new_session, &mut used)
   });
   drop(lock);
-  finalize_session(result, id, &dir, created)
+  finalize_session(result, id, &dir, created, used.last_context())
 }
 
 /// `new_session` is the id of a session that pi creates, which it warns about.
 fn run_pi(
   call: &mut Call,
   command: &mut Command,
-  prompt: &str,
+  rpc_command: Value,
   new_session: Option<&String>,
+  used: &mut Stats,
 ) -> Result<String, RunFailure> {
-  let mut used = Stats::new(Instant::now());
   let mut process = Process::spawn(command, call)?;
-  let prompt = json!({"id": PROMPT_ID, "type": "prompt", "message": prompt});
   if let Some(commands) = &process.commands
-    && let Err(error) = commands.send(prompt)
+    && let Err(error) = commands.send(rpc_command)
   {
-    eprintln!("pi mcp: send the prompt to pi: {error}");
+    eprintln!("pi mcp: send the command to pi: {error}");
   }
   let mut last = None;
   let mut accepted = false;
@@ -349,6 +377,7 @@ fn finalize_session(
   id: String,
   dir: &Path,
   created: bool,
+  context: Option<String>,
 ) -> RunExecution {
   let saved = match saved_conversation(dir, &id) {
     Ok(saved) => Some(saved),
@@ -364,6 +393,7 @@ fn finalize_session(
     return RunExecution {
       result,
       session_id: None,
+      context: None,
     };
   }
   if result.is_ok()
@@ -374,6 +404,7 @@ fn finalize_session(
   RunExecution {
     result,
     session_id: Some(id),
+    context,
   }
 }
 
@@ -602,7 +633,7 @@ fn pi_args(
   args
 }
 
-/// Pi's side of the RPC protocol that needs a reaction: ends the conversation once the prompt
+/// Pi's side of the RPC protocol that needs a reaction: ends the conversation once the command
 /// is dealt with, and cancels dialogs, which would block pi forever.
 fn converse(
   event: &Value,
@@ -628,6 +659,16 @@ fn converse(
         }
       }
     }
+    // A compaction ends with its own response, not with pi settling
+    Some("response") if field("id") == Some(COMPACT_ID) => {
+      *last = Some(match (field("error"), event.get("data")) {
+        (None, Some(result)) => {
+          json!({"stopReason": "stop", "content": [{"type": "text", "text": compacted(result)}]})
+        }
+        (error, _) => json!({"stopReason": "error", "errorMessage": error}),
+      });
+      *commands = None;
+    }
     // An extension can start a run of its own before the prompt
     Some("agent_settled") if *accepted => *commands = None,
     Some("extension_ui_request")
@@ -646,6 +687,15 @@ fn converse(
     }
     _ => {}
   }
+}
+
+fn compacted(result: &Value) -> String {
+  let tokens = |key: &str| js_display(result.get(key));
+  format!(
+    "compacted from {} to about {} tokens",
+    tokens("tokensBefore"),
+    tokens("estimatedTokensAfter")
+  )
 }
 
 fn note_event(
@@ -687,6 +737,8 @@ fn delta(event: &Value) -> Option<Step> {
 fn describe(event: &Value) -> Option<String> {
   match event.get("type").and_then(Value::as_str)? {
     "agent_start" => Some("started".to_owned()),
+    "compaction_start" => Some("compacting".to_owned()),
+    "compaction_end" => event.get("result").map(compacted),
     "tool_execution_start" => {
       let args = match event.get("args") {
         None | Some(Value::Null) => "{}".to_owned(),
@@ -1396,6 +1448,10 @@ cat > /dev/null
           .and_then(|text| text.strip_prefix("session_id: "))
           .with_context(|| response.to_string())?
           .to_owned();
+        assert_eq!(
+          response.pointer("/result/content/2/text"),
+          Some(&json!("context: 500/1000 (50%)"))
+        );
         call["arguments"] = json!({"prompt": "hi", "session_id": id});
         rpc::write(&mut client_out, &rpc::request(3, "tools/call", &call))?;
         let response = receive(reader)?;
@@ -1448,6 +1504,87 @@ cat > /dev/null
         Ok(())
       },
     )
+  }
+
+  /// Calls a tool on the saved session `s1`, with a fake pi that puts the command it gets in
+  /// the file `command`.
+  #[cfg(unix)]
+  fn call_saved_session(
+    name: &str,
+    mut arguments: Value,
+    answer: &str,
+  ) -> anyhow::Result<(Value, Value)> {
+    let dir = tempfile::tempdir()?;
+    let script = format!(
+      "IFS= read -r command\nprintf '%s' \"$command\" > command\ncat <<'JSON'\n{answer}\nJSON\ncat > /dev/null\n"
+    );
+    let lib_dir = fake_pi(dir.path(), &script)?;
+    let cwd = dir.path().to_string_lossy().into_owned();
+    session_dir_with_jsonl(&dir.path().join("sessions"), "s1", &cwd, "x")?;
+    arguments["session_id"] = json!("s1");
+    let mut response = Value::Null;
+    with_server(lib_dir, dir.path(), |reader, mut client_out| {
+      let call = json!({"name": name, "arguments": arguments});
+      rpc::write(&mut client_out, &rpc::request(1, "tools/call", &call))?;
+      response = receive(reader)?;
+      Ok(())
+    })?;
+    let command = serde_json::from_slice(&fs::read(dir.path().join("command"))?)?;
+    Ok((command, response["result"].take()))
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn compacts_a_session() -> anyhow::Result<()> {
+    let (command, result) = call_saved_session(
+      "compact",
+      json!({"instructions": "keep the plan"}),
+      r#"{"id":"compact","type":"response","command":"compact","success":true,"data":{"summary":"s","tokensBefore":150000,"estimatedTokensAfter":32000}}"#,
+    )?;
+    assert_eq!(
+      command,
+      json!({"id": "compact", "type": "compact", "customInstructions": "keep the plan"})
+    );
+    assert_eq!(
+      result,
+      json!({"content": [
+        {"type": "text", "text": "compacted from 150000 to about 32000 tokens"},
+        {"type": "text", "text": "session_id: s1"},
+      ]})
+    );
+
+    let (command, result) = call_saved_session(
+      "compact",
+      json!({}),
+      r#"{"id":"compact","type":"response","command":"compact","success":false,"error":"Nothing to compact"}"#,
+    )?;
+    assert_eq!(command, json!({"id": "compact", "type": "compact"}));
+    assert_eq!(result["isError"], true);
+    assert!(
+      result.to_string().contains("Nothing to compact"),
+      "{result}"
+    );
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn returns_the_context_of_a_failed_run() -> anyhow::Result<()> {
+    let (_, result) = call_saved_session(
+      "run",
+      json!({"prompt": "hi"}),
+      r#"{"id":"prompt","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+{"type":"message_end","message":{"role":"assistant","stopReason":"length","content":[],"usage":{"output":20,"totalTokens":500}}}
+{"type":"agent_settled"}"#,
+    )?;
+    assert_eq!(result["isError"], true);
+    assert!(
+      result
+        .to_string()
+        .contains("\\nsession_id: s1\\ncontext: 500"),
+      "{result}"
+    );
+    Ok(())
   }
 
   #[test]
