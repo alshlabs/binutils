@@ -18,7 +18,8 @@
 //!
 //! Each run appends to the session's `log`: who started it, its settings, tool calls, streamed
 //! text and thinking, token usage, and how it ended, with times in UTC. A starting server deletes
-//! the logs that weren't written to for 7 days.
+//! the logs that weren't written to for 7 days, and the folders in `~/.cache/pi/notes`, where the
+//! skill keeps the notes of a plan, in which nothing changed for 30 days.
 //!
 //! `--list` prints the sessions and whether they are running, which their locks tell. `--tail`
 //! and `--tail-raw` follow the log of a session until its run ends. `--tidy` deletes the sessions
@@ -100,6 +101,7 @@ use serde_json::json;
 use super::install::Harness;
 use super::install::install;
 use super::list::list;
+use super::notes::remove_old_notes;
 use super::stats::Stats;
 use super::tail::Styled;
 use super::tail::tail;
@@ -147,7 +149,8 @@ pub struct PiMcpCommand {
 }
 
 pub fn main(args: &PiMcpCommand) -> anyhow::Result<()> {
-  let sessions_dir = subagent_mcp::run_dir("pi")?.join("sessions");
+  let run_dir = subagent_mcp::run_dir("pi")?;
+  let sessions_dir = run_dir.join("sessions");
   let mut stdout = io::stdout().lock();
   let shown = if args.list {
     list(&sessions_dir, &mut stdout)
@@ -160,6 +163,7 @@ pub fn main(args: &PiMcpCommand) -> anyhow::Result<()> {
   } else if let Some(harness) = args.install {
     install(harness, &mut stdout)
   } else {
+    remove_old_notes(&run_dir.join("notes"));
     return serve(sessions_dir, &mut stdout);
   };
   match shown {

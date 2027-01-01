@@ -143,7 +143,13 @@ Settings, credentials and sessions stay where Pi keeps them, by default `~/.pi/a
   lock           locked while it runs
   log            what it did
   *_<id>.jsonl   Pi's conversation
+~/.cache/pi/notes/<repo>-<plan>/
+  index.md       the state of a plan, kept by /pi-subagent-review-loop
+  tasks/         the brief of each task
+  notes/         facts that later tasks need, by subject
 ```
+
+The skill deletes the notes of a plan once it is finished. When a server starts, it deletes those in which nothing changed for 30 days. `--tidy` leaves them alone.
 
 On Linux, Pi is a glibc build, so it won't run on musl distributions such as Alpine.
 

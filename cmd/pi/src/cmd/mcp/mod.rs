@@ -1,6 +1,7 @@
 mod install;
 mod list;
 mod main;
+mod notes;
 mod stats;
 mod tail;
 mod tidy;
