@@ -942,7 +942,7 @@ impl<W: io::Write> Agent<W> {
         session.cancelled = true;
       }
       self.reject_pending(sid);
-      self.chain(sid, json!({"type": "abort"}), Then::Ignore);
+      self.abort(sid);
       return;
     }
     let children = self.running_children(sid);
@@ -958,7 +958,7 @@ impl<W: io::Write> Agent<W> {
     for child in children {
       self.cancel_child(&child);
     }
-    self.chain(sid, json!({"type": "abort"}), Then::Ignore);
+    self.abort(sid);
   }
 
   fn cancel_child(
@@ -976,7 +976,17 @@ impl<W: io::Write> Agent<W> {
       session.cancelled = true;
     }
     self.reject_pending(child);
-    self.chain(child, json!({"type": "abort"}), Then::Ignore);
+    self.abort(child);
+  }
+
+  /// Pi keeps queued steering messages across an abort and delivers them with the next
+  /// prompt, so the queue is cleared first.
+  fn abort(
+    &mut self,
+    sid: &str,
+  ) {
+    self.chain(sid, json!({"type": "clear_queue"}), Then::Ignore);
+    self.chain(sid, json!({"type": "abort"}), Then::Ignore);
   }
 
   fn reject_pending(
@@ -1907,6 +1917,13 @@ fn initialize(params: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+  #[cfg(unix)]
+  use std::path::Path;
+  #[cfg(unix)]
+  use std::process::Command;
+  #[cfg(unix)]
+  use std::time::Duration;
+
   use super::*;
 
   #[test]
@@ -2021,6 +2038,46 @@ mod tests {
       .context("no idle state")?;
     assert_eq!(messages[idle]["params"]["sessionId"], "root");
     assert!(failed < idle);
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  fn running_pi(
+    agent: &mut Agent<Vec<u8>>,
+    sid: &str,
+    cwd: &Path,
+  ) -> anyhow::Result<()> {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "cat"]);
+    let mut session = Session::new(cwd.to_path_buf(), Vec::new(), None, None, false);
+    session.spawn(cmd, sid, Path::new("extension"), 1, &agent.events)?;
+    agent.sessions.insert(sid.to_owned(), session);
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  fn next_record(inbox: &mpsc::Receiver<Event>) -> anyhow::Result<Value> {
+    match inbox.recv_timeout(Duration::from_secs(5))? {
+      Event::Pi(_, _, record) => Ok(record),
+      _ => anyhow::bail!("expected a record from pi"),
+    }
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn cancel_clears_the_queue_before_aborting() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut agent, inbox) = test_agent();
+    running_pi(&mut agent, "root", dir.path())?;
+
+    agent.cancel("root");
+    agent.sessions.get_mut("root").context("no session")?.prompt = Some(json!(1));
+    agent.cancel("root");
+    agent.send_pi("root", &json!({"type": "end"}));
+
+    assert_eq!(next_record(&inbox)?["type"], "clear_queue");
+    assert_eq!(next_record(&inbox)?["type"], "abort");
+    assert_eq!(next_record(&inbox)?["type"], "end");
     Ok(())
   }
 }
