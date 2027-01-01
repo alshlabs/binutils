@@ -246,23 +246,47 @@ pub fn usage(stats: &Value) -> Option<Value> {
   Some(update)
 }
 
-/// `available_commands_update` from `get_commands`.
+/// The chat paragraph after a `compact` command: the sizes when pi reports them.
+pub fn compacted(data: &Value) -> Value {
+  let before = data.get("tokensBefore").and_then(Value::as_u64);
+  let after = data.get("estimatedTokensAfter").and_then(Value::as_u64);
+  let text = match (before, after) {
+    (Some(before), Some(after)) => {
+      format!("Context compacted from {before} to about {after} tokens.")
+    }
+    _ => "Context compacted.".to_owned(),
+  };
+  paragraph(&text)
+}
+
+/// `available_commands_update` from `get_commands`. `/compact` comes first, as an editor
+/// user cannot reach pi's own.
 pub fn commands(data: &Value) -> Value {
-  // Pi does not say which commands take arguments, and Zed sends a command without `input`
-  // as soon as it is picked, so every command gets the hint.
-  let commands: Vec<Value> = data
+  let mut commands = vec![json!({
+    "name": "compact",
+    "description": "Summarize the conversation to free up context",
+    "input": {"hint": "optional instructions"},
+  })];
+  for command in data
     .get("commands")
     .and_then(Value::as_array)
     .into_iter()
     .flatten()
-    .filter_map(|command| {
-      Some(json!({
-        "name": command.get("name")?.as_str()?,
-        "description": command.get("description").and_then(Value::as_str).unwrap_or(""),
-        "input": {"hint": "optional arguments"},
-      }))
-    })
-    .collect();
+  {
+    let Some(name) = command.get("name").and_then(Value::as_str) else {
+      continue;
+    };
+    if name == "compact" {
+      continue;
+    }
+    // Pi does not say which commands take arguments, and Zed sends a command without `input`
+    // as soon as it is picked, so every command gets the hint.
+    commands.push(json!({
+      "name": name,
+      "description": command.get("description").and_then(Value::as_str).unwrap_or(""),
+      "input": {"hint": "optional arguments"},
+    }));
+  }
   json!({"sessionUpdate": "available_commands_update", "availableCommands": commands})
 }
 
@@ -748,9 +772,35 @@ mod tests {
     assert_eq!(
       commands["availableCommands"],
       json!([
+        {"name": "compact", "description": "Summarize the conversation to free up context", "input": {"hint": "optional instructions"}},
         {"name": "fix", "description": "Fix", "input": {"hint": "optional arguments"}},
         {"name": "x", "description": "", "input": {"hint": "optional arguments"}}
       ])
+    );
+  }
+
+  #[test]
+  fn lists_compact_first_and_once() {
+    let listed =
+      commands(&json!({"commands": [{"name": "compact", "description": "Pi's"}, {"name": "fix"}]}));
+    assert_eq!(
+      listed["availableCommands"],
+      json!([
+        {"name": "compact", "description": "Summarize the conversation to free up context", "input": {"hint": "optional instructions"}},
+        {"name": "fix", "description": "", "input": {"hint": "optional arguments"}}
+      ])
+    );
+  }
+
+  #[test]
+  fn reports_compacted_context() {
+    assert_eq!(
+      compacted(&json!({"tokensBefore": 150_000, "estimatedTokensAfter": 32_000})),
+      paragraph("Context compacted from 150000 to about 32000 tokens.")
+    );
+    assert_eq!(
+      compacted(&json!({"tokensBefore": 150_000})),
+      paragraph("Context compacted.")
     );
   }
 

@@ -16,7 +16,8 @@
 //! editor supports subagents, the extension also registers a `subagent` tool; each child
 //! runs as its own ACP session (`<parent>.sub<n>`) under its parent, and children are not
 //! listed by `session/list`. Notifications, messages and errors of pi extensions, retries and
-//! automatic compaction show in the chat.
+//! automatic compaction show in the chat. `/compact [instructions]` runs pi's compaction on
+//! request; pi's other built-in commands are not offered.
 //!
 //! `pi --mode acp --login` opens pi's TUI to log in (`/login`); editors that support terminal
 //! login run it for the user.
@@ -220,6 +221,8 @@ enum Then {
   },
   Commands,
   Prompt,
+  /// The response to a `compact` that ends a `/compact` turn.
+  Compact,
   SetModel {
     editor: Value,
     value: String,
@@ -267,6 +270,7 @@ impl Then {
       | Then::Steer { editor } => Some(editor),
       Then::Commands
       | Then::Prompt
+      | Then::Compact
       | Then::Stats
       | Then::ChildState { .. }
       | Then::ChildPrompt { .. }
@@ -700,10 +704,7 @@ impl<W: io::Write> Agent<W> {
         if self.session(sid)?.turn.is_some() {
           return Err(invalid("a prompt is already running in this session"));
         }
-        let turn = Turn {
-          editor: Some(id.clone()),
-        };
-        self.start_turn(sid, turn, params.get("prompt"))?;
+        self.start_turn(sid, Some(id.clone()), params.get("prompt"))?;
         Ok(None)
       }
       "session/close" => {
@@ -756,30 +757,48 @@ impl<W: io::Write> Agent<W> {
         json!({"outcome": "promptRequired", "reason": "noRunningTurn"}),
       ));
     }
-    self.start_turn(sid, Turn { editor: None }, params.get("prompt"))?;
+    self.start_turn(sid, None, params.get("prompt"))?;
     Ok(Some(json!({"outcome": "startedNewTurn", "detached": true})))
   }
 
   /// Sends the prompt of a new turn to the session's pi; a turn without an editor request
   /// is steered, as pi would refuse a prompt while an extension's run is still streaming.
+  /// A `/compact` prompt without images is sent as pi's `compact` instead.
   fn start_turn(
     &mut self,
     sid: &str,
-    turn: Turn,
+    editor: Option<Value>,
     prompt: Option<&Value>,
   ) -> Result<(), RpcError> {
     self.ensure_running(sid)?;
     let (message, images) = session::prompt_input(prompt);
-    let detached = turn.editor.is_none();
+    let compact = if images.is_empty() {
+      session::compact_instructions(&message)
+    } else {
+      None
+    };
+    let detached = editor.is_none();
     let session = self.session(sid)?;
-    session.turn = Some(turn);
+    session.turn = Some(Turn {
+      editor,
+      compacting: compact.is_some(),
+    });
     session.cancelled = false;
     session.last_assistant = None;
-    let mut command = json!({"type": "prompt", "message": message, "images": images});
-    if detached {
-      command["streamingBehavior"] = json!("steer");
-    }
-    if let Err(e) = self.pi(sid, command, Then::Prompt) {
+    let (command, then) = if let Some(instructions) = compact {
+      let mut command = json!({"type": "compact"});
+      if !instructions.is_empty() {
+        command["customInstructions"] = json!(instructions);
+      }
+      (command, Then::Compact)
+    } else {
+      let mut command = json!({"type": "prompt", "message": message, "images": images});
+      if detached {
+        command["streamingBehavior"] = json!("steer");
+      }
+      (command, Then::Prompt)
+    };
+    if let Err(e) = self.pi(sid, command, then) {
       self.session(sid)?.turn = None;
       return Err(e.into());
     }
@@ -1464,7 +1483,8 @@ impl<W: io::Write> Agent<W> {
       );
       return;
     }
-    let Some(turn) = session.turn.take() else {
+    // A compaction ends with its own response, not with pi settling
+    let Some(turn) = session.turn.take_if(|turn| !turn.compacting) else {
       return;
     };
     let stop = translate::stop_reason(
@@ -1511,7 +1531,7 @@ impl<W: io::Write> Agent<W> {
       Then::ChildStats { child, stop, text } => {
         self.deliver_child(&child, &stop, &text, None);
       }
-      Then::Models { .. } | Then::Levels { .. } | Then::Prompt => {}
+      Then::Models { .. } | Then::Levels { .. } | Then::Prompt | Then::Compact => {}
       Then::Steer { editor } => {
         eprintln!("pi acp: pi refused a steering message: {error}");
         self.reply(&editor, &json!({"outcome": "failed"}));
@@ -1592,7 +1612,7 @@ impl<W: io::Write> Agent<W> {
     if !ok
       && !matches!(
         then,
-        Then::Models { .. } | Then::Levels { .. } | Then::Prompt
+        Then::Models { .. } | Then::Levels { .. } | Then::Prompt | Then::Compact
       )
     {
       self.on_pi_failed(then, error);
@@ -1654,6 +1674,7 @@ impl<W: io::Write> Agent<W> {
           self.end_turn(sid, turn, result);
         }
       }
+      Then::Compact => self.on_compact(sid, ok, data, error),
       // The levels depend on the model
       Then::SetModel { editor, value } => {
         session.model = value;
@@ -1684,6 +1705,33 @@ impl<W: io::Write> Agent<W> {
       | Then::ChildStats { .. }
       | Then::Ignore => {}
     }
+  }
+
+  /// Ends a `/compact` turn with its response: the sizes when it worked, else the error, or
+  /// `cancelled` when the turn was cancelled first.
+  fn on_compact(
+    &mut self,
+    sid: &str,
+    ok: bool,
+    data: &Value,
+    error: &str,
+  ) {
+    let Some(session) = self.sessions.get_mut(sid) else {
+      return;
+    };
+    let cancelled = std::mem::take(&mut session.cancelled);
+    let Some(turn) = session.turn.take() else {
+      return;
+    };
+    let result = match (ok, cancelled) {
+      (_, true) => Ok("cancelled"),
+      (true, false) => Ok("end_turn"),
+      (false, false) => Err(error),
+    };
+    if ok {
+      self.update(sid, &translate::compacted(data));
+    }
+    self.end_turn(sid, turn, result);
   }
 
   fn on_ui_request(
@@ -2098,6 +2146,7 @@ mod tests {
     session.generation = 7;
     session.turn = Some(Turn {
       editor: Some(json!(3)),
+      compacting: false,
     });
     session.tools.insert("call".to_owned(), running_tool());
     agent.sessions.insert("root".to_owned(), session);
@@ -2154,11 +2203,10 @@ mod tests {
   fn running_pi(
     agent: &mut Agent<Vec<u8>>,
     sid: &str,
-    cwd: &Path,
   ) -> anyhow::Result<()> {
     let mut cmd = Command::new("sh");
     cmd.args(["-c", "cat"]);
-    let mut session = Session::new(cwd.to_path_buf(), Vec::new(), None, None, false);
+    let mut session = Session::new(std::env::temp_dir(), Vec::new(), None, None, false);
     session.spawn(cmd, sid, Path::new("extension"), 1, &agent.events)?;
     session.held = None;
     agent.sessions.insert(sid.to_owned(), session);
@@ -2173,9 +2221,8 @@ mod tests {
   #[cfg(unix)]
   #[test]
   fn status_waits_for_the_reply_that_opens_the_session() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
     let (mut agent, _inbox) = test_agent();
-    running_pi(&mut agent, "root", dir.path())?;
+    running_pi(&mut agent, "root")?;
     let opening = agent.sessions.get_mut("root").context("no session")?;
     opening.held = Some(Vec::new());
     agent.pi_pending.insert(
@@ -2217,9 +2264,8 @@ mod tests {
   #[test]
   fn a_loaded_custom_message_is_shown_once() -> anyhow::Result<()> {
     for replay in [true, false] {
-      let dir = tempfile::tempdir()?;
       let (mut agent, _inbox) = test_agent();
-      running_pi(&mut agent, "root", dir.path())?;
+      running_pi(&mut agent, "root")?;
       agent.sessions.get_mut("root").context("no session")?.held = Some(Vec::new());
       agent.on_pi(
         "root",
@@ -2276,13 +2322,13 @@ mod tests {
   #[cfg(unix)]
   #[test]
   fn cancel_clears_the_queue_before_aborting() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
     let (mut agent, inbox) = test_agent();
-    running_pi(&mut agent, "root", dir.path())?;
+    running_pi(&mut agent, "root")?;
 
     agent.cancel("root");
     agent.sessions.get_mut("root").context("no session")?.turn = Some(Turn {
       editor: Some(json!(1)),
+      compacting: false,
     });
     agent.cancel("root");
     agent.send_pi("root", &json!({"type": "end"}));
@@ -2322,9 +2368,8 @@ mod tests {
   #[cfg(unix)]
   #[test]
   fn idle_steering_starts_a_turn_that_settles_silently() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
     let (mut agent, inbox) = test_agent();
-    running_pi(&mut agent, "root", dir.path())?;
+    running_pi(&mut agent, "root")?;
 
     agent.on_editor(&steer_request(5, "hi"));
     let prompt = next_record(&inbox)?;
@@ -2354,9 +2399,8 @@ mod tests {
   #[cfg(unix)]
   #[test]
   fn steering_a_running_turn_reports_the_outcome() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
     let (mut agent, inbox) = test_agent();
-    running_pi(&mut agent, "root", dir.path())?;
+    running_pi(&mut agent, "root")?;
 
     agent.on_editor(&prompt_request(1, "go"));
     assert_eq!(next_record(&inbox)?["type"], "prompt");
@@ -2384,9 +2428,8 @@ mod tests {
   #[cfg(unix)]
   #[test]
   fn steer_answered_after_the_turn_ended_is_cleared() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
     let (mut agent, inbox) = test_agent();
-    running_pi(&mut agent, "root", dir.path())?;
+    running_pi(&mut agent, "root")?;
 
     agent.on_editor(&prompt_request(1, "go"));
     assert_eq!(next_record(&inbox)?["type"], "prompt");
@@ -2408,9 +2451,8 @@ mod tests {
   #[cfg(unix)]
   #[test]
   fn steering_that_cannot_start_a_turn_is_refused_or_reported() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
     let (mut agent, inbox) = test_agent();
-    running_pi(&mut agent, "root", dir.path())?;
+    running_pi(&mut agent, "root")?;
     let marker = |agent: &mut Agent<Vec<u8>>| agent.send_pi("root", &json!({"type": "marker"}));
 
     let mut prompt_required = steer_request(1, "hi");
@@ -2427,6 +2469,7 @@ mod tests {
 
     let turn = Turn {
       editor: Some(json!(3)),
+      compacting: false,
     };
     let session = agent.sessions.get_mut("root").context("no session")?;
     session.turn = Some(turn);
@@ -2454,9 +2497,8 @@ mod tests {
   #[cfg(unix)]
   #[test]
   fn a_rejected_turn_without_a_request_shows_its_error() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
     let (mut agent, inbox) = test_agent();
-    running_pi(&mut agent, "root", dir.path())?;
+    running_pi(&mut agent, "root")?;
 
     agent.on_editor(&steer_request(1, "hi"));
     let prompt = next_record(&inbox)?;
@@ -2473,6 +2515,119 @@ mod tests {
       chunk["params"]["update"]["sessionUpdate"],
       "agent_message_chunk"
     );
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn compact_holds_the_turn_until_its_response() -> anyhow::Result<()> {
+    let (mut agent, inbox) = test_agent();
+    running_pi(&mut agent, "root")?;
+
+    agent.on_editor(&prompt_request(1, "/compact  focus on tests"));
+    let compact = next_record(&inbox)?;
+    assert_eq!(compact["type"], "compact");
+    assert_eq!(compact["customInstructions"], "focus on tests");
+
+    agent.on_editor(&prompt_request(2, "again"));
+    assert!(reply_to(&agent, 2)?.get("error").is_some());
+    agent.on_editor(&steer_request(3, "more"));
+    assert_eq!(reply_to(&agent, 3)?["result"]["outcome"], "failed");
+
+    agent.on_pi("root", &json!({"type": "agent_settled"}));
+    assert!(sent(&agent)?.iter().all(|m| m["id"] != 1));
+
+    agent.on_pi(
+      "root",
+      &json!({"type": "response", "id": compact["id"], "command": "compact", "success": true, "data": {"tokensBefore": 150_000, "estimatedTokensAfter": 32_000}}),
+    );
+    let messages = sent(&agent)?;
+    let shown = messages
+      .iter()
+      .position(|m| {
+        m["params"]["update"]["content"]["text"]
+          == "\n\nContext compacted from 150000 to about 32000 tokens.\n\n"
+      })
+      .context("no status text")?;
+    let reply = messages
+      .iter()
+      .position(|m| m["id"] == 1)
+      .context("no reply to the compact")?;
+    assert!(shown < reply);
+    assert_eq!(messages[reply]["result"]["stopReason"], "end_turn");
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn failed_compact_replies_the_error_or_cancelled() -> anyhow::Result<()> {
+    let (mut agent, inbox) = test_agent();
+    running_pi(&mut agent, "root")?;
+
+    agent.on_editor(&prompt_request(1, "/compact"));
+    let compact = next_record(&inbox)?;
+    agent.on_pi(
+      "root",
+      &json!({"type": "response", "id": compact["id"], "success": false, "error": "Nothing to compact (session too small)"}),
+    );
+    assert_eq!(
+      reply_to(&agent, 1)?["error"]["message"],
+      "Nothing to compact (session too small)"
+    );
+
+    agent.on_editor(&prompt_request(2, "/compact"));
+    let compact = next_record(&inbox)?;
+    agent.cancel("root");
+    agent.on_pi(
+      "root",
+      &json!({"type": "response", "id": compact["id"], "success": false, "error": "aborted"}),
+    );
+    assert_eq!(reply_to(&agent, 2)?["result"]["stopReason"], "cancelled");
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn compact_with_an_image_is_a_prompt() -> anyhow::Result<()> {
+    let (mut agent, inbox) = test_agent();
+    running_pi(&mut agent, "root")?;
+
+    agent.on_editor(
+      &json!({"id": 1, "method": "session/prompt", "params": {"sessionId": "root", "prompt": [
+        {"type": "text", "text": "/compact"},
+        {"type": "image", "data": "AAA", "mimeType": "image/png"},
+      ]}}),
+    );
+    let prompt = next_record(&inbox)?;
+    assert_eq!(prompt["type"], "prompt");
+    assert_eq!(prompt["message"], "/compact");
+    assert!(prompt.get("streamingBehavior").is_none());
+    Ok(())
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn steering_can_start_a_compaction_whose_error_is_shown() -> anyhow::Result<()> {
+    let (mut agent, inbox) = test_agent();
+    running_pi(&mut agent, "root")?;
+
+    agent.on_editor(&steer_request(1, "/compact"));
+    let compact = next_record(&inbox)?;
+    assert_eq!(compact["type"], "compact");
+    assert!(compact.get("customInstructions").is_none());
+    assert_eq!(
+      reply_to(&agent, 1)?["result"],
+      json!({"outcome": "startedNewTurn", "detached": true})
+    );
+
+    agent.on_pi(
+      "root",
+      &json!({"type": "response", "id": compact["id"], "success": false, "error": "boom"}),
+    );
+    let shown = sent(&agent)?
+      .iter()
+      .any(|m| m["params"]["update"]["content"]["text"] == "Error: boom");
+    assert!(shown);
     Ok(())
   }
 }

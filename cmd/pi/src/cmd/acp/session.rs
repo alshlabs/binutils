@@ -72,6 +72,8 @@ pub struct Session {
 pub struct Turn {
   /// The editor's request id of the `session/prompt`; none when steering started the turn.
   pub editor: Option<Value>,
+  /// A `/compact`: pi answers its `compact` command itself, without an `agent_settled`.
+  pub compacting: bool,
 }
 
 pub struct Tool {
@@ -228,13 +230,14 @@ impl Session {
     Ok(())
   }
 
-  /// Whether the session is working: a turn that is not cancelled, or for a subagent, work
-  /// with a pi.
+  /// Whether the session is working: a turn that is not cancelled and not compacting, or for
+  /// a subagent, work with a pi. Pi holds a steering message during a compaction until the
+  /// next prompt, so it is not running then.
   pub fn running(&self) -> bool {
     !self.cancelled
       && match self.parent {
         Some(_) => self.work.is_some() && self.pi.is_some(),
-        None => self.turn.is_some(),
+        None => self.turn.as_ref().is_some_and(|turn| !turn.compacting),
       }
   }
 
@@ -450,6 +453,15 @@ fn mcp_servers_for_pi(servers: Option<&Value>) -> Value {
   Value::Object(out)
 }
 
+/// The instructions of a `/compact` message (empty for none); `None` for any other message.
+pub fn compact_instructions(message: &str) -> Option<&str> {
+  let rest = message.trim().strip_prefix("/compact")?;
+  if rest.is_empty() {
+    return Some("");
+  }
+  rest.starts_with(char::is_whitespace).then(|| rest.trim())
+}
+
 /// An ACP prompt (content blocks) as pi's `message` text and `images`. Embedded resources
 /// are inlined; resource links become their URI.
 pub fn prompt_input(blocks: Option<&Value>) -> (String, Vec<Value>) {
@@ -569,6 +581,18 @@ mod tests {
       })
     );
     assert_eq!(mcp_servers_for_pi(None), json!({}));
+  }
+
+  #[test]
+  fn reads_compact_instructions() {
+    assert_eq!(compact_instructions("/compact"), Some(""));
+    assert_eq!(
+      compact_instructions(" /compact  focus on tests "),
+      Some("focus on tests")
+    );
+    assert_eq!(compact_instructions("/compact\nfocus"), Some("focus"));
+    assert_eq!(compact_instructions("/compactor"), None);
+    assert_eq!(compact_instructions("please /compact"), None);
   }
 
   #[test]
