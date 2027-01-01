@@ -93,10 +93,20 @@ x8Kq21LmPz0a  idle     12m ago      /home/me/other     Review the parser
 2027-01-01T03:05:16Z bash: cat brief.md
 2027-01-01T03:05:24Z [text] The queue belongs in server.rs
   so I'll start there.
+2027-01-01T03:06:14Z tokens: 12840 output in 56s, 229 tok/s, context 48210/700000 (6%)
+2027-01-01T03:09:40Z summary:
+  time      4m28s total, 3m0s model, 1m28s other
+  tokens    41300 output, 229 tok/s, 154 tok/s overall
+  context   112627/700000 (16%)
+  activity  24 responses, 31 tool calls, 2 failed
 2027-01-01T03:09:40Z done
 ```
 
-`thinking` is the level that was asked for, or `default` if none was. A successful tool call isn't logged when it ends. Every session has one log, which its later runs append to. When a server starts, it deletes logs that weren't written to for 7 days; the sessions can still be continued.
+`thinking` is the level that was asked for, or `default` if none was.
+
+After a response, and at most every 10 seconds, `tokens` shows what the run used so far: output tokens with thinking, the time from each request to the end of its response, and the speed from both. `context` is the current size of the context and the model's limit. Every run that got a response ends with a summary; its `overall` speed includes the time of tools.
+
+A successful tool call isn't logged when it ends. Every session has one log, which its later runs append to. When a server starts, it deletes logs that weren't written to for 7 days; the sessions can still be continued.
 
 ## Environment variables
 

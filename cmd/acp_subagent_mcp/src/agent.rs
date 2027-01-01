@@ -142,7 +142,7 @@ impl Agent {
     let commands = process.commands.as_ref();
     Conversation::start(commands);
     let end = drive(call, &mut process.child, |event| {
-      conversation.on_event(event, commands)
+      [conversation.on_event(event, commands)]
     });
     match end {
       LoopEnd::Done => {

@@ -8,9 +8,10 @@ The parts shared by MCP servers over stdio that delegate tasks to an agent proce
 - `serve(&subagent, sessions_dir, input, out)`: deletes session logs older than 7 days, then serves MCP until `input` closes. Every call gets a `Call`, and `run` a `RunInput`; it returns a `RunExecution`, with a `RunFailure` on error.
 - `run_dir(name)`: the folder for sessions, `~/.cache/<name>`.
 - `Call::log_run(session_dir, settings, run)`: logs a run in its session's folder, from its start and settings to how it ended. Keep the session locked until it returns.
+- `Call::log_entry(message)`: adds an entry to the log of the run.
 - `log_path(session_dir)`: that log. Entries start with a UTC time, their other lines with two spaces.
 - `Process`: an agent that reads and writes one JSON message per line. `finish` returns the stderr of one that exited, and `close` ends one that hasn't.
-- `drive(call, child, on_event)`: passes the agent's messages to `on_event`, which returns a `Step`, until a `LoopEnd`. `Step::Note` is logged and sent as progress, `Step::Progress` only sent, and `Step::Delta` (streamed text of a `DeltaKind`) only logged. `WorkerInput` is what arrives in `Call::inputs`.
+- `drive(call, child, on_event)`: passes the agent's messages to `on_event`, which returns `Step`s, until a `LoopEnd`. `Step::Note` is logged and sent as progress, `Step::Log` only logged, `Step::Progress` only sent, and `Step::Delta` (streamed text of a `DeltaKind`) only logged. `WorkerInput` is what arrives in `Call::inputs`.
 - `stop_child(child)` and `collect_output(handle)`: for agent processes started without `Process`.
 - `create_session_dir`, `remove_session_dir`, `valid_session_id`, `lock_session` (until its `SessionLock` is dropped), `session_running`, `read_session_meta` and `write_session_meta`: session folders.
 - `check_fixed`: refuses input that differs from what a session was created with.
