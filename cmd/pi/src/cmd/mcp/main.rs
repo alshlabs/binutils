@@ -1512,7 +1512,7 @@ cat > /dev/null
     let sessions = root.path().join("sessions");
     let cwd = root.path().join("project");
     std::fs::create_dir_all(&cwd)?;
-    let cwd_text = cwd.to_string_lossy().into_owned();
+    let cwd_text = dunce::canonicalize(&cwd)?.to_string_lossy().into_owned();
     let dir = session_dir_with_jsonl(&sessions, "s1", &cwd_text, "first")?;
     let meta: SessionMeta = read_session_meta(&dir)?;
     let missing = prepare_session(
@@ -1726,7 +1726,7 @@ cat > /dev/null
     let sessions = root.path().join("sessions");
     let cwd = root.path().join("project");
     std::fs::create_dir_all(&cwd)?;
-    let cwd_text = cwd.to_string_lossy().into_owned();
+    let cwd_text = dunce::canonicalize(&cwd)?.to_string_lossy().into_owned();
     let created = prepare_session(
       &RunInput {
         prompt: "first".to_owned(),
