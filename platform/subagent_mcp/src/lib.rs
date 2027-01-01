@@ -15,6 +15,7 @@ pub use self::process::collect_output;
 pub use self::process::drive;
 pub use self::process::stop_child;
 pub use self::server::Call;
+pub use self::server::CompactInput;
 pub use self::server::RunExecution;
 pub use self::server::RunFailure;
 pub use self::server::RunInput;

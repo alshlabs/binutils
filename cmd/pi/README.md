@@ -53,11 +53,13 @@ pi --mode mcp --install claude    # optional
 
 | Tool | |
 | --- | --- |
-| `run` | Gives Pi a task and returns its final answer and a session ID. |
+| `run` | Gives Pi a task and returns its final answer, a session ID and the size of its context. |
+| `compact` | Replaces the older messages of a session with a summary, to reduce its context. Returns the size before and after. |
 | `list_models` | Lists the models Pi can use, with the thinking levels each supports. |
 | `list_sessions` | Lists the 20 most recently used sessions, newest first. |
 
 - Pass `session_id` to `run` to continue a session with its context kept. Its `cwd`, `model` and `read_only` settings are fixed when it is created.
+- `compact` needs a `session_id`, and takes `instructions` on what the summary must keep. It can't compact a session that is running. The size after is Pi's estimate.
 - `read_only` only lets Pi read and search files, and turns off its MCP servers.
 - `thinking` can change on every run: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Pi uses the nearest level the model supports. Without it, a new session uses Pi's own setting and a continued one the level it last used.
 - Progress is sent as MCP progress notifications and written to the session's log, see [Watching sessions](#watching-sessions).
@@ -141,7 +143,13 @@ Settings, credentials and sessions stay where Pi keeps them, by default `~/.pi/a
   lock           locked while it runs
   log            what it did
   *_<id>.jsonl   Pi's conversation
+~/.cache/pi/notes/<repo>-<plan>/
+  index.md       the state of a plan, kept by /pi-subagent-review-loop
+  tasks/         briefs, where the plan isn't enough
+  notes/         facts that later tasks need, by subject
 ```
+
+Your plan can be anywhere, and the skill changes it only when you change a requirement. Its notes are working files that you don't have to read or edit. The skill deletes them once the plan is finished. When a server starts, it deletes those in which nothing changed for 30 days. `--tidy` leaves them alone.
 
 On Linux, Pi is a glibc build, so it won't run on musl distributions such as Alpine.
 

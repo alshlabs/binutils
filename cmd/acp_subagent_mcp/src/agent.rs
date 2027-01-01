@@ -51,6 +51,7 @@ impl Subagent for Agent {
       run: RUN_DESCRIPTION.to_owned(),
       list_models: LIST_MODELS_DESCRIPTION.to_owned(),
       list_sessions: LIST_SESSIONS_DESCRIPTION.to_owned(),
+      compact: None,
       read_only: READ_ONLY_DESCRIPTION.to_owned(),
       model: format!(
         "Model ID (default {default}); see list_models. Fixed when the session is created"
@@ -70,6 +71,7 @@ impl Subagent for Agent {
         return RunExecution {
           result: Err(RunFailure::Message(error)),
           session_id: None,
+          context: None,
         };
       }
     };
@@ -95,6 +97,7 @@ impl Subagent for Agent {
     RunExecution {
       result,
       session_id: session.finish(conversation.resumable()),
+      context: None,
     }
   }
 

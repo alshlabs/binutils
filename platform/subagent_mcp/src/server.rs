@@ -39,8 +39,8 @@ const SUPPORTED_PROTOCOL_VERSIONS: [&str; 5] = [
 ];
 const HEARTBEAT: Duration = Duration::from_secs(10);
 
-/// An agent that the MCP server delegates to, with the tools `run`, `list_models` and
-/// `list_sessions`. Each `run` and `list_models` call has a thread of its own.
+/// An agent that the MCP server delegates to, with the tools `run`, `list_models`,
+/// `list_sessions` and optionally `compact`. Each call but `list_sessions` has a thread of its own.
 pub trait Subagent: Clone + Send + 'static {
   /// The name the server gives to clients.
   const NAME: &'static str;
@@ -58,6 +58,21 @@ pub trait Subagent: Clone + Send + 'static {
     call: &mut Call,
   ) -> Value;
   fn list_sessions(&self) -> Value;
+  /// Only called if `descriptions` has a `compact`.
+  fn compact(
+    &self,
+    _call: &mut Call,
+    _input: CompactInput,
+  ) -> RunExecution {
+    RunExecution {
+      result: Err(RunFailure::Message(format!(
+        "{} can't compact sessions",
+        Self::NAME
+      ))),
+      session_id: None,
+      context: None,
+    }
+  }
 }
 
 /// A tool call in progress.
@@ -182,14 +197,22 @@ pub struct RunInput {
   pub session_id: Option<String>,
 }
 
+pub struct CompactInput {
+  pub session_id: String,
+  pub instructions: Option<String>,
+}
+
 pub struct RunExecution {
   pub result: Result<String, RunFailure>,
   /// The session, if it can be continued.
   pub session_id: Option<String>,
+  /// The size of the session's context, if the agent told it.
+  pub context: Option<String>,
 }
 
 enum ToolCall {
   Run(RunInput),
+  Compact(CompactInput),
   ListModels,
 }
 
@@ -395,18 +418,11 @@ impl<S: Subagent> Server<'_, S> {
       }
     };
     let call = match name {
-      "run" => match validate_run(arguments, S::THINKING_LEVELS) {
-        Ok(input) => ToolCall::Run(input),
-        Err(error) => {
-          let text = format!(
-            "MCP error {}: Input validation error: Invalid arguments for tool run: {error}",
-            rpc::INVALID_PARAMS
-          );
-          rpc::write(out, &rpc::response(id, &tool_error(&text)))?;
-          return Ok(None);
-        }
-      },
-      "list_models" => ToolCall::ListModels,
+      "run" => validate_run(arguments, S::THINKING_LEVELS).map(ToolCall::Run),
+      "compact" if self.subagent.descriptions().compact.is_some() => {
+        validate_compact(arguments).map(ToolCall::Compact)
+      }
+      "list_models" => Ok(ToolCall::ListModels),
       "list_sessions" => {
         let result = self.subagent.list_sessions();
         rpc::write(out, &rpc::response(id, &result))?;
@@ -414,6 +430,17 @@ impl<S: Subagent> Server<'_, S> {
       }
       other => {
         let text = format!("MCP error {}: Tool {other} not found", rpc::INVALID_PARAMS);
+        rpc::write(out, &rpc::response(id, &tool_error(&text)))?;
+        return Ok(None);
+      }
+    };
+    let call = match call {
+      Ok(call) => call,
+      Err(error) => {
+        let text = format!(
+          "MCP error {}: Input validation error: Invalid arguments for tool {name}: {error}",
+          rpc::INVALID_PARAMS
+        );
         rpc::write(out, &rpc::response(id, &tool_error(&text)))?;
         return Ok(None);
       }
@@ -464,7 +491,14 @@ impl<S: Subagent> Server<'_, S> {
     let subagent = self.subagent.clone();
     workers.push(thread::spawn(move || {
       let result = match tool {
-        ToolCall::Run(input) => run_tool(&subagent, &mut call, input),
+        ToolCall::Run(input) => {
+          let execution = subagent.run(&mut call, input);
+          run_result(S::NAME, &call, execution)
+        }
+        ToolCall::Compact(input) => {
+          let execution = subagent.compact(&mut call, input);
+          run_result(S::NAME, &call, execution)
+        }
         ToolCall::ListModels => subagent.list_models(&mut call),
       };
       let key = call.key;
@@ -616,24 +650,10 @@ fn validate_run(
       None
     }
   };
-  let session_id = match arguments.get("session_id") {
-    None => None,
-    Some(Value::String(id)) if valid_session_id(id) => Some(id.clone()),
-    Some(Value::String(_)) => {
-      errors.push(
-        "invalid session_id: use letters, numbers, '.', '_' or '-', starting and ending with a letter or number"
-          .to_owned(),
-      );
-      None
-    }
-    Some(value) => {
-      errors.push(format!(
-        "Invalid input: expected string, received {} at session_id",
-        json_type(value)
-      ));
-      None
-    }
-  };
+  let session_id = validate_session_id(arguments.get("session_id")).unwrap_or_else(|error| {
+    errors.push(error);
+    None
+  });
   let cwd = match arguments.get("cwd") {
     None => None,
     Some(Value::String(cwd)) => Some(cwd.clone()),
@@ -690,6 +710,40 @@ fn validate_run(
   })
 }
 
+fn validate_compact(arguments: &Map<String, Value>) -> Result<CompactInput, String> {
+  let session_id = validate_session_id(arguments.get("session_id"))?
+    .ok_or("Invalid input: expected string, received undefined at session_id")?;
+  let instructions = match arguments.get("instructions") {
+    None => None,
+    Some(Value::String(instructions)) => Some(instructions.clone()),
+    Some(value) => {
+      return Err(format!(
+        "Invalid input: expected string, received {} at instructions",
+        json_type(value)
+      ));
+    }
+  };
+  Ok(CompactInput {
+    session_id,
+    instructions,
+  })
+}
+
+fn validate_session_id(value: Option<&Value>) -> Result<Option<String>, String> {
+  match value {
+    None => Ok(None),
+    Some(Value::String(id)) if valid_session_id(id) => Ok(Some(id.clone())),
+    Some(Value::String(_)) => Err(
+      "invalid session_id: use letters, numbers, '.', '_' or '-', starting and ending with a letter or number"
+        .to_owned(),
+    ),
+    Some(value) => Err(format!(
+      "Invalid input: expected string, received {} at session_id",
+      json_type(value)
+    )),
+  }
+}
+
 fn validate_thinking(
   value: Option<&Value>,
   levels: &[&str],
@@ -734,16 +788,20 @@ fn id_key(id: &Value) -> String {
   }
 }
 
-fn run_tool<S: Subagent>(
-  subagent: &S,
-  call: &mut Call,
-  input: RunInput,
+fn run_result(
+  name: &str,
+  call: &Call,
+  execution: RunExecution,
 ) -> Value {
-  let RunExecution { result, session_id } = subagent.run(call, input);
+  let RunExecution {
+    result,
+    session_id,
+    context,
+  } = execution;
   match result {
     Ok(text) => {
       let text = if text.is_empty() {
-        format!("({} returned an empty answer)", S::NAME)
+        format!("({name} returned an empty answer)")
       } else {
         text
       };
@@ -751,10 +809,13 @@ fn run_tool<S: Subagent>(
       if let Some(id) = session_id {
         blocks.push(json!({"type": "text", "text": format!("session_id: {id}")}));
       }
+      if let Some(context) = context {
+        blocks.push(json!({"type": "text", "text": format!("context: {context}")}));
+      }
       json!({"content": blocks})
     }
-    Err(RunFailure::Aborted) => run_error("The operation was aborted", call, session_id),
-    Err(RunFailure::Message(message)) => run_error(&message, call, session_id),
+    Err(RunFailure::Aborted) => run_error("The operation was aborted", call, session_id, context),
+    Err(RunFailure::Message(message)) => run_error(&message, call, session_id, context),
   }
 }
 
@@ -763,6 +824,7 @@ fn run_error(
   message: &str,
   call: &Call,
   session_id: Option<String>,
+  context: Option<String>,
 ) -> Value {
   let mut text = message.to_owned();
   if let Some(path) = &call.log_path
@@ -772,6 +834,9 @@ fn run_error(
   }
   if let Some(id) = session_id {
     text = format!("{text}\nsession_id: {id}");
+  }
+  if let Some(context) = context {
+    text = format!("{text}\ncontext: {context}");
   }
   tool_error(&text)
 }
@@ -869,5 +934,37 @@ mod tests {
       Some("huge")
     );
     Ok(())
+  }
+
+  #[test]
+  fn validates_compact_arguments() {
+    let validate = |arguments: Value| {
+      let arguments = arguments.as_object().cloned().unwrap_or_default();
+      validate_compact(&arguments).map(|input| (input.session_id, input.instructions))
+    };
+    assert_eq!(
+      validate(json!({"session_id": "1_a", "instructions": "keep"})),
+      Ok(("1_a".to_owned(), Some("keep".to_owned())))
+    );
+    assert_eq!(
+      validate(json!({"session_id": "1_a"})),
+      Ok(("1_a".to_owned(), None))
+    );
+    for (arguments, error) in [
+      (json!({}), "received undefined at session_id"),
+      (json!({"session_id": "../a"}), "invalid session_id"),
+      (
+        json!({"session_id": "a", "instructions": 1}),
+        "received number at instructions",
+      ),
+    ] {
+      let result = validate(arguments);
+      assert!(
+        result
+          .as_ref()
+          .is_err_and(|message| message.contains(error)),
+        "{result:?}"
+      );
+    }
   }
 }

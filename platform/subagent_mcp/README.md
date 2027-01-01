@@ -1,11 +1,11 @@
 # platform-subagent-mcp
 
-The parts shared by MCP servers over stdio that delegate tasks to an agent process: the MCP protocol with the tools `run`, `list_models` and `list_sessions`, progress and cancellation, logs, session folders, and the agent process.
+The parts shared by MCP servers over stdio that delegate tasks to an agent process: the MCP protocol with the tools `run`, `list_models`, `list_sessions` and optionally `compact`, progress and cancellation, logs, session folders, and the agent process.
 
 ## API
 
-- `Subagent`: the trait a server implements for its agent. `Descriptions` holds its tool descriptions.
-- `serve(&subagent, sessions_dir, input, out)`: deletes session logs older than 7 days, then serves MCP until `input` closes. Every call gets a `Call`, and `run` a `RunInput`; it returns a `RunExecution`, with a `RunFailure` on error.
+- `Subagent`: the trait a server implements for its agent. `Descriptions` holds its tool descriptions. An agent that can compact its sessions sets `Descriptions::compact` and implements `Subagent::compact`.
+- `serve(&subagent, sessions_dir, input, out)`: deletes session logs older than 7 days, then serves MCP until `input` closes. Every call gets a `Call`, `run` a `RunInput` and `compact` a `CompactInput`; both return a `RunExecution`, with a `RunFailure` on error. Its `context` is the size of the session's context, which is added to the result.
 - `run_dir(name)`: the folder for sessions, `~/.cache/<name>`.
 - `Call::log_run(session_dir, settings, run)`: logs a run in its session's folder, from its start and settings to how it ended. Keep the session locked until it returns.
 - `Call::log_entry(message)`: adds an entry to the log of the run.
