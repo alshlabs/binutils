@@ -17,7 +17,8 @@
 //! the logs that weren't written to for 7 days.
 //!
 //! `--list` prints the sessions and whether they are running, which their locks tell. `--tail`
-//! and `--tail-raw` follow the log of a session until its run ends.
+//! and `--tail-raw` follow the log of a session until its run ends. `--tidy` deletes the sessions
+//! that aren't running.
 //!
 //! `list_sessions` returns the 20 most recently used and resumable sessions, newest first,
 //! with the seconds since each was last used.
@@ -92,6 +93,7 @@ use super::list::list;
 use super::stats::Stats;
 use super::tail::Styled;
 use super::tail::tail;
+use super::tidy::tidy;
 use crate::pi;
 
 const DEFAULT_MODEL: &str = "prospecta/deepseek-flash";
@@ -121,6 +123,11 @@ pub struct PiMcpCommand {
   /// Like --tail, but print the log as it is stored, in UTC
   #[arg(long, value_name = "SESSION_ID")]
   tail_raw: Option<String>,
+
+  /// Delete every session that isn't running, with its conversation and log. They can't be
+  /// continued or restored
+  #[arg(long)]
+  tidy: bool,
 }
 
 pub fn main(args: &PiMcpCommand) -> anyhow::Result<()> {
@@ -132,6 +139,8 @@ pub fn main(args: &PiMcpCommand) -> anyhow::Result<()> {
     tail_styled(&sessions_dir, id, stdout)
   } else if let Some(id) = &args.tail_raw {
     tail(&sessions_dir, id, &mut stdout)
+  } else if args.tidy {
+    tidy(&sessions_dir, &mut stdout)
   } else {
     return serve(sessions_dir, &mut stdout);
   };
@@ -1454,10 +1463,10 @@ cat > /dev/null
   }
 
   #[test]
-  fn creates_session_ids_without_a_prefix() -> anyhow::Result<()> {
+  fn starts_session_ids_with_the_pid_of_the_server() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let (id, _dir) = create_session_dir(&root.path().join("sessions"))?;
-    assert!(!id.starts_with("session-"), "{id}");
+    assert!(id.starts_with(&format!("{}_", std::process::id())), "{id}");
     assert!(valid_session_id(&id), "{id}");
     Ok(())
   }

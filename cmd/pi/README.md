@@ -73,16 +73,20 @@ It replaces `pi-subagent-mcp`.
 Some agents don't show the progress of a task. These commands do, for the sessions of every running server:
 
 ```bash
-pi --mode mcp --list                     # the sessions, running ones first
-pi --mode mcp --tail cUPfldVc4WHO        # follow one, in local time and with colors
-pi --mode mcp --tail-raw cUPfldVc4WHO    # the same, as the log is stored
+pi --mode mcp --list                          # the sessions, running ones first
+pi --mode mcp --tail 1049_cUPfldVc4WHO        # follow one, in local time and with colors
+pi --mode mcp --tail-raw 1049_cUPfldVc4WHO    # the same, as the log is stored
+pi --mode mcp --tidy                          # delete the sessions that aren't running
 ```
 
 ```text
-SESSION       STATUS   LAST ACTIVE  CWD                TASK
-cUPfldVc4WHO  running  3s ago       /home/me/binutils  Write the second half of step 03
-x8Kq21LmPz0a  idle     12m ago      /home/me/other     Review the parser
+SESSION            STATUS   LAST ACTIVE  CWD                TASK
+1049_cUPfldVc4WHO  running  3s ago       /home/me/binutils  Write the second half of step 03
+1049_Qm2vTz81LbXe  idle     40m ago      /home/me/binutils  Write the first half of step 03
+2210_x8Kq21LmPz0a  idle     12m ago      /home/me/other     Review the parser
 ```
+
+Running sessions come first, and both parts are sorted by ID. An ID starts with the process ID of the server that created the session, which keeps the sessions of one agent together. It doesn't change when another server continues the session.
 
 `--tail` and `--tail-raw` print the log so far, and exit when the session's run ends. `--tail` has no colors if its output isn't a terminal or `NO_COLOR` is set. It removes control characters; `--tail-raw` doesn't. The log holds what started the run, its settings, tool calls, text and thinking as Pi writes them, and how the run ended, with times in UTC:
 
@@ -107,6 +111,8 @@ x8Kq21LmPz0a  idle     12m ago      /home/me/other     Review the parser
 After a response, and at most every 10 seconds, `tokens` shows what the run used so far: output tokens with thinking, the time from each request to the end of its response, and the speed from both. `context` is the current size of the context and the model's limit. Every run that got a response ends with a summary; its `overall` speed includes the time of tools.
 
 A successful tool call isn't logged when it ends. Every session has one log, which its later runs append to. When a server starts, it deletes logs that weren't written to for 7 days; the sessions can still be continued.
+
+`--tidy` deletes every session that isn't running, of all servers, with its conversation and log. It doesn't ask first, and agents can't continue those sessions afterwards.
 
 ## Environment variables
 

@@ -1,4 +1,3 @@
-use std::cmp::Reverse;
 use std::fs;
 use std::io;
 use std::io::Write;
@@ -25,7 +24,7 @@ struct Row {
   task: String,
 }
 
-/// Prints the sessions, running ones first, then the most recently active.
+/// Prints the sessions, running ones first, each part by ID.
 pub fn list(
   sessions_dir: &Path,
   out: &mut impl Write,
@@ -52,7 +51,7 @@ pub fn list(
     writeln!(out, "No sessions.")?;
     return Ok(());
   }
-  rows.sort_by_key(|row| Reverse((row.running, row.active)));
+  rows.sort_by(|a, b| (!a.running, &a.id).cmp(&(!b.running, &b.id)));
   let width = |column: fn(&Row) -> &str, title: &str| {
     let widths = rows.iter().map(|row| column(row).chars().count());
     widths.max().unwrap_or_default().max(title.len())
@@ -117,7 +116,7 @@ mod tests {
   use super::*;
 
   #[test]
-  fn lists_running_sessions_before_recent_ones() -> anyhow::Result<()> {
+  fn lists_running_sessions_first_and_sorts_by_id() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let show = || -> anyhow::Result<String> {
       let mut out = Vec::new();
@@ -126,7 +125,13 @@ mod tests {
     };
     assert_eq!(show()?, "No sessions.\n");
     let now = SystemTime::now();
-    for (id, minutes) in [("older", 125), ("newer", 2), ("busy", 60 * 50)] {
+    for (id, minutes) in [
+      ("2_b", 2),
+      ("1_b", 125),
+      ("2_a", 3),
+      ("3_b", 1),
+      ("3_a", 60 * 50),
+    ] {
       let session = dir.path().join(id);
       fs::create_dir(&session)?;
       let meta = SessionMeta {
@@ -148,17 +153,18 @@ mod tests {
       }
     }
     fs::create_dir(dir.path().join("broken"))?;
-    let _lock = lock_session(&dir.path().join("busy"), "busy").map_err(anyhow::Error::msg)?;
+    let lock = |id: &str| lock_session(&dir.path().join(id), id).map_err(anyhow::Error::msg);
+    let _locks = (lock("3_b")?, lock("3_a")?);
+    let task = "x".repeat(56);
     assert_eq!(
       show()?,
       format!(
         "SESSION  STATUS   LAST ACTIVE  CWD    TASK\n\
-         busy     running  2d ago       /work  busy {}...\n\
-         newer    idle     2m ago       /work  newer {}...\n\
-         older    idle     2h ago       /work  older {}...\n",
-        "x".repeat(55),
-        "x".repeat(54),
-        "x".repeat(54)
+         3_a      running  2d ago       /work  3_a {task}...\n\
+         3_b      running  1m ago       /work  3_b {task}...\n\
+         1_b      idle     2h ago       /work  1_b {task}...\n\
+         2_a      idle     3m ago       /work  2_a {task}...\n\
+         2_b      idle     2m ago       /work  2_b {task}...\n"
       )
     );
     Ok(())

@@ -65,11 +65,13 @@ pub fn write_session_meta(
     .with_context(|| format!("flush {}", path.display()))
 }
 
-/// Creates a private folder with a new session id as its name.
+/// Creates a private folder with a new session id as its name. Ids start with the pid of this
+/// server, so that its sessions sort together.
 pub fn create_session_dir(sessions_dir: &Path) -> anyhow::Result<(String, PathBuf)> {
   create_private_dir(sessions_dir)?;
+  let prefix = format!("{}_", std::process::id());
   let mut builder = tempfile::Builder::new();
-  builder.prefix("").rand_bytes(12);
+  builder.prefix(&prefix).rand_bytes(12);
   #[cfg(unix)]
   {
     use std::os::unix::fs::PermissionsExt;
