@@ -84,10 +84,11 @@ cUPfldVc4WHO  running  3s ago       /home/me/binutils  Write the second half of 
 x8Kq21LmPz0a  idle     12m ago      /home/me/other     Review the parser
 ```
 
-`--tail` and `--tail-raw` print the log so far, and exit when the session's run ends. `--tail` has no colors if its output isn't a terminal or `NO_COLOR` is set. It removes control characters; `--tail-raw` doesn't. The log holds what started the run, tool calls, text and thinking as Pi writes them, and how the run ended, with times in UTC:
+`--tail` and `--tail-raw` print the log so far, and exit when the session's run ends. `--tail` has no colors if its output isn't a terminal or `NO_COLOR` is set. It removes control characters; `--tail-raw` doesn't. The log holds what started the run, its settings, tool calls, text and thinking as Pi writes them, and how the run ended, with times in UTC:
 
 ```text
 2027-01-01T03:05:12Z started by claude-code (pid 1049)
+2027-01-01T03:05:12Z model=prospecta/deepseek-flash thinking=default read_only=false cwd=/home/me/binutils
 2027-01-01T03:05:13Z [thinking] I should read the brief first
 2027-01-01T03:05:16Z bash: cat brief.md
 2027-01-01T03:05:24Z [text] The queue belongs in server.rs
@@ -95,7 +96,7 @@ x8Kq21LmPz0a  idle     12m ago      /home/me/other     Review the parser
 2027-01-01T03:09:40Z done
 ```
 
-A successful tool call isn't logged when it ends. Every session has one log, which its later runs append to. When a server starts, it deletes logs that weren't written to for 7 days; the sessions can still be continued.
+`thinking` is the level that was asked for, or `default` if none was. A successful tool call isn't logged when it ends. Every session has one log, which its later runs append to. When a server starts, it deletes logs that weren't written to for 7 days; the sessions can still be continued.
 
 ## Environment variables
 
