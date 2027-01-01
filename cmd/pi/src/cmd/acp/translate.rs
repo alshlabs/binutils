@@ -184,6 +184,8 @@ pub fn usage(stats: &Value) -> Option<Value> {
 
 /// `available_commands_update` from `get_commands`.
 pub fn commands(data: &Value) -> Value {
+  // Pi does not say which commands take arguments, and Zed sends a command without `input`
+  // as soon as it is picked, so every command gets the hint.
   let commands: Vec<Value> = data
     .get("commands")
     .and_then(Value::as_array)
@@ -193,6 +195,7 @@ pub fn commands(data: &Value) -> Value {
       Some(json!({
         "name": command.get("name")?.as_str()?,
         "description": command.get("description").and_then(Value::as_str).unwrap_or(""),
+        "input": {"hint": "optional arguments"},
       }))
     })
     .collect();
@@ -679,7 +682,10 @@ mod tests {
       commands(&json!({"commands": [{"name": "fix", "description": "Fix"}, {"name": "x"}]}));
     assert_eq!(
       commands["availableCommands"],
-      json!([{"name": "fix", "description": "Fix"}, {"name": "x", "description": ""}])
+      json!([
+        {"name": "fix", "description": "Fix", "input": {"hint": "optional arguments"}},
+        {"name": "x", "description": "", "input": {"hint": "optional arguments"}}
+      ])
     );
   }
 
