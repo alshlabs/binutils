@@ -7,7 +7,7 @@ const EMPTY_TRANSCRIPT = {
   rows: [],
   nextKey: 0,
   // The subagents: `id` is that of the call that started them, and the `parent` of their rows;
-  // `task` is their own. Those of Pi have `calls`, and their rows are in the log of its `session`.
+  // `task` is their own. They run from `time` to `ended`. Those of Pi have `calls`, and their rows are in the log of its `session`.
   // Those with `closed` have no tab
   agents: [],
   // `{ uuid, text, files }` of the prompts Claude Code hasn't taken yet
@@ -123,7 +123,7 @@ function addWeb(next, time, message) {
     next.queued = []
     endTurn(next, time)
     for (const { id } of next.agents) stopTools(next, id)
-    next.agents = next.agents.map((agent) => (agent.status === 'running' ? { ...agent, status: 'stopped' } : agent))
+    next.agents = next.agents.map((agent) => (agent.status === 'running' ? { ...agent, status: 'stopped', ended: time } : agent))
     push(next, { time, kind: 'error', text: error })
   }
 }
@@ -160,7 +160,7 @@ function addAgent(next, time, { subtype, tool_use_id: id, task_id: task, descrip
   }
   const change = {
     task_progress: { activity: description },
-    task_notification: { status },
+    task_notification: { status, ended: time },
   }[subtype]
   if (!change || !known) return
   next.agents = next.agents.map((agent) => (agent === known ? { ...agent, ...change } : agent))
@@ -236,10 +236,11 @@ function addAssistant(next, time, { id, model, content, usage }, parent) {
     }
   }
   // Claude Code writes errors and the output of commands as answers that used no tokens
-  if (usage && !parent && model !== '<synthetic>') {
-    next.context = usage.input_tokens + (usage.cache_read_input_tokens ?? 0)
-      + (usage.cache_creation_input_tokens ?? 0) + usage.output_tokens
-  }
+  if (!usage || model === '<synthetic>') return
+  const context = usage.input_tokens + (usage.cache_read_input_tokens ?? 0)
+    + (usage.cache_creation_input_tokens ?? 0) + usage.output_tokens
+  if (parent) next.agents = next.agents.map((agent) => (agent.id === parent ? { ...agent, model, context } : agent))
+  else next.context = context
 }
 
 function addUser(next, time, { message, tool_use_result: details }, parent) {
