@@ -53,7 +53,7 @@ const tool = (name, input, content, details, failed, parent) => {
 }
 const read = (path, count, parent) => {
   const content = Array.from({ length: count }, (_, at) => `${at + 1}\t// line ${at + 1}`).join('\n')
-  return tool('Read', { file_path: `${CWD}/${path}` }, content, { file: { numLines: count } }, false, parent)
+  return tool('Read', { file_path: `${CWD}/${path}` }, content, undefined, false, parent)
 }
 const agentStarted = (agent, type, description) => [
   call(agent, 'Agent', { description, subagent_type: type }),

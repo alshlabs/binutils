@@ -4,7 +4,6 @@ import {
 import { connect } from '/mock.js'
 import { addToChats, outputTokens } from '/transcript.js'
 
-const RESULT_LINES = 3
 const SPINNER = '·✢✳✶✻✽✻✶✳✢'
 
 function App() {
@@ -161,7 +160,7 @@ function Log({ all, of, shown, queued, cwd, expand }) {
       ${rows.map((row) => html`<${Row} key=${row.key} row=${row} cwd=${cwd} expand=${expand} />`)}
       ${queued.map((text, at) => html`
         <div key=${`queued-${at}`} class="row prompt queued">
-          <time>${'queued'.padEnd(8)}</time><span class="mark">></span><div class="body text">${text}</div>
+          <time>${'queued'.padEnd(8)}</time><span>></span><div class="body text">${text}</div>
         </div>`)}
     </div>
   `
@@ -178,14 +177,13 @@ class Row extends Component {
     return html`
       <div class=${`row ${row.kind} ${state || ''}`}>
         <time title=${at.toLocaleString()}>${at.toLocaleTimeString('en-GB')}</time>
-        <span class="mark">${MARKS[row.kind] ?? '●'}</span>
+        ${row.kind === 'prompt' && html`<span>></span>`}
         <${BODIES[row.kind] ?? Text} row=${row} cwd=${cwd} expand=${expand} />
       </div>
     `
   }
 }
 
-const MARKS = { prompt: '>', interrupted: '└' }
 const BODIES = { text: Answer, thinking: Thinking, tool: Tool }
 
 function Text({ row }) {
@@ -208,75 +206,62 @@ function inline(text) {
   })
 }
 
-function Thinking({ row: { text }, expand }) {
+/** One line that opens, with the names of all rows in a column. */
+function Fold({ name, preview, expand, children }) {
   return html`
     <details class="body" open=${expand}>
-      <summary>thinking<span class="preview">  ${text.slice(0, 500).replace(/\s+/g, ' ')}</span></summary>
-      <div class="text">${text}</div>
+      <summary><span class="name">${name}</span><span class="preview">  ${preview.slice(0, 500).replace(/\s+/g, ' ')}</span></summary>
+      ${children}
     </details>
   `
 }
 
+function Thinking({ row: { text }, expand }) {
+  return html`<${Fold} name="thinking" preview=${text} expand=${expand}><div class="text">${text}</div><//>`
+}
+
 function Tool({ row: { name, input, result }, cwd, expand }) {
-  const [open, setOpen] = useState(false)
-  const all = open || expand
   const shown = argument(input, cwd)
   return html`
-    <div class=${`body ${all ? 'open' : ''}`}>
-      <div class="call" title=${shown}>
-        <span class="name">${name === 'Edit' ? 'Update' : name}</span>${shown && `(${shown})`}
-      </div>
-      <${Result} name=${name} input=${input} result=${result} all=${all} onToggle=${() => setOpen(!open)} />
-    </div>
+    <${Fold} name=${name === 'Edit' ? 'Update' : name} preview=${shown} expand=${expand}>
+      <div class="text">${shown}</div>
+      <${Result} input=${input} result=${result} />
+    <//>
   `
 }
 
 /** The argument that says most about a call. */
 function argument(input, cwd) {
+  if (input.todos) {
+    const done = input.todos.filter(({ status }) => status === 'completed').length
+    return `${done} of ${input.todos.length} done`
+  }
   const path = input.file_path ?? input.notebook_path
   if (path) return path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path
   return input.command ?? input.pattern ?? input.url ?? input.query ?? input.description
     ?? Object.values(input).find((value) => typeof value === 'string') ?? ''
 }
 
-function Result({ name, input, result, all, onToggle }) {
+function Result({ input, result }) {
   if (input.todos) {
-    return html`<div class="result diff"><span class="mark">└</span><div>${input.todos.map(({ content, status }) => html`
-      <div class=${status === 'completed' ? 'note' : ''}>${status === 'completed' ? '☒' : '☐'} ${status === 'in_progress' ? html`<b>${content}</b>` : content}</div>`)}
-    </div></div>`
+    return input.todos.map(({ content, status }) => html`
+      <div class=${status === 'completed' ? 'note' : ''}>${status === 'completed' ? '☒' : '☐'} ${status === 'in_progress' ? html`<b>${content}</b>` : content}</div>`)
   }
   if (!result) return null
   const patch = !result.failed && result.details?.structuredPatch
   if (patch?.length) return html`<${Diff} patch=${patch} />`
-
-  const count = name === 'Read' && !result.failed && result.details?.file?.numLines
-  const lines = result.text.trimEnd().split('\n')
-  // A single hidden line would take as much space as the text that says so
-  const fits = lines.length <= RESULT_LINES + 1
-  const shown = all ? result.text.trimEnd() : count ? `${count} lines` : lines.slice(0, fits ? undefined : RESULT_LINES).join('\n')
-  if (!shown) return null
-  const more = count ? 'show' : `… ${lines.length - RESULT_LINES} more lines`
-  return html`
-    <div class=${`result ${result.failed ? 'failed' : ''}`}>
-      <span class="mark">└</span>
-      <div>${shown}${(count || !fits) && html`${count && !all ? ' ' : '\n'}<button onClick=${onToggle}>${all ? 'show less' : more}</button>`}</div>
-    </div>
-  `
+  return html`<div class="text result">${result.text.trimEnd()}</div>`
 }
 
 function Diff({ patch }) {
   const lines = []
-  let added = 0
-  let removed = 0
   for (const hunk of patch) {
     let before = hunk.oldStart
     let after = hunk.newStart
     for (const line of hunk.lines) {
       if (line.startsWith('-')) {
-        removed++
         lines.push({ number: before++, kind: 'removed', line })
       } else if (line.startsWith('+')) {
-        added++
         lines.push({ number: after++, kind: 'added', line })
       } else {
         before++
@@ -284,14 +269,8 @@ function Diff({ patch }) {
       }
     }
   }
-  return html`
-    <div class="result diff">
-      <span class="mark">└</span>
-      <div>+${added} -${removed}${lines.map(({ number, kind, line }) => html`
-        <div class=${`line ${kind}`}><span>${number}</span><span>${line}</span></div>`)}
-      </div>
-    </div>
-  `
+  return lines.map(({ number, kind, line }) => html`
+    <div class=${`line ${kind}`}><span>${number}</span><span>${line}</span></div>`)
 }
 
 function Working({ startedAt, tokens, onInterrupt }) {
@@ -337,7 +316,11 @@ function Prompt({ prompts, commands, working, active, onSend, onInterrupt }) {
   }, [selected, menu.length])
   useEffect(() => {
     const onKey = (event) => {
-      if (!active || event.key !== 'Escape' || event.isComposing) return
+      if (!active || event.isComposing) return
+      // Typing goes to the prompt after a click elsewhere. Space is left alone, as it opens rows
+      const types = event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.altKey && !event.metaKey
+      if (types) box.current.focus()
+      if (event.key !== 'Escape') return
       if (menu.length) setClosed(true)
       else if (working) onInterrupt()
     }
@@ -413,7 +396,7 @@ function Prompt({ prompts, commands, working, active, onSend, onInterrupt }) {
           </button>`)}
       </div>`}
     <div class="box">
-      <span class="mark">></span>
+      <span>></span>
       <textarea ref=${box} rows="1" aria-label="Prompt" spellcheck=${false} value=${text}
         onInput=${(event) => change(event.target.value)} onKeyDown=${onKeyDown} />
     </div>

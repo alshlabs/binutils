@@ -24,22 +24,18 @@ header > :last-child { margin-left: auto; }
 .log.shown { visibility: inherit; }
 .row { display: flex; gap: 1ch; }
 .row time { flex: none; opacity: 0.6; white-space: pre; }
-.mark { flex: none; width: 1ch; }
 .body { flex: 1; min-width: 0; }
-.text, .result > div { white-space: pre-wrap; overflow-wrap: anywhere; }
+.text, .line > :last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
 .prompt { border-top: 1px solid; margin-top: 4px; font-weight: bold; }
 .row:first-child { border-top: 0; margin-top: 0; }
 .queued, .thinking > :not(time), .note, .result, .working, .hint { opacity: 0.6; }
 .queued { font-weight: normal; }
-.error, .result.failed, .removed { color: light-dark(#b00, #f66); }
-.result.failed, .result.diff { opacity: 1; }
-.name, code { font: inherit; color: light-dark(#077, #5cc); }
-.pending > .mark, .added { color: light-dark(#070, #6c6); }
-.failed > .mark { color: light-dark(#b00, #f66); }
-.call { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.open > .call { white-space: pre-wrap; overflow-wrap: anywhere; }
-.result { display: flex; gap: 1ch; }
-.result > div { flex: 1; min-width: 0; }
+.error, .removed { color: light-dark(#b00, #f66); }
+code { font: inherit; }
+.name { display: inline-block; min-width: 10ch; }
+.tool .name, code { color: light-dark(#077, #5cc); }
+.pending .name, .added { color: light-dark(#070, #6c6); }
+.failed .name { color: light-dark(#b00, #f66); }
 .line { display: flex; gap: 1ch; }
 .line > :first-child { flex: none; min-width: 4ch; text-align: right; }
 .line > :last-child { min-width: 0; }
