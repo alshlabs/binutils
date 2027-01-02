@@ -1,0 +1,361 @@
+import {
+  Component, html, render, useEffect, useLayoutEffect, useMemo, useRef, useState,
+} from '/vendor/htm-preact.js'
+import { connect } from '/mock.js'
+import { addMessages, EMPTY_TRANSCRIPT, outputTokens } from '/transcript.js'
+
+const RESULT_LINES = 3
+const SPINNER = '·✢✳✶✻✽✻✶✳✢'
+
+function App() {
+  const [transcript, setTranscript] = useState(EMPTY_TRANSCRIPT)
+  const [expand, setExpand] = useState(false)
+  const claude = useRef()
+  const { session, rows, queued, working, startedAt, seconds, context } = transcript
+
+  useEffect(() => {
+    claude.current = connect((messages) => {
+      setTranscript((transcript) => addMessages(transcript, messages))
+    })
+  }, [])
+
+  const folder = session.cwd?.split(/[\\/]/).findLast(Boolean) ?? 'claude web'
+  useEffect(() => {
+    document.title = working ? `✻ ${folder}` : folder
+  }, [working, folder])
+
+  const interrupt = () => claude.current.interrupt()
+  const prompts = useMemo(
+    () => rows.filter((row) => row.kind === 'prompt').map((row) => row.text),
+    [rows],
+  )
+  const percent = session.window && context && ` (${Math.round((context / session.window) * 100)}%)`
+  return html`
+    <header>
+      <b>claude web</b><span title=${session.cwd}>${session.cwd}</span><span>${session.branch}</span><span>${session.version}</span>
+    </header>
+    <${Log} rows=${rows} queued=${queued} cwd=${session.cwd} expand=${expand} />
+    ${working && html`<${Working} startedAt=${startedAt} tokens=${outputTokens(transcript)} onInterrupt=${interrupt} />`}
+    <${Prompt} prompts=${prompts} commands=${session.commands} working=${working}
+      onSend=${(text) => claude.current.send(text)} onInterrupt=${interrupt} />
+    <footer>
+      <span>
+        <b>▶\uFE0E▶\uFE0E yolo</b>${' '}
+        <label><input type="checkbox" checked=${expand} onChange=${(event) => setExpand(event.target.checked)} /> expand</label>
+      </span>
+      <b>MOCK</b>
+      <span>${session.model}</span>
+      <span>${!working && seconds !== undefined && duration(seconds)} ${context && thousands(context)}${percent}</span>
+    </footer>
+  `
+}
+
+function Log({ rows, queued, cwd, expand }) {
+  const view = useRef()
+  const follow = useRef(true)
+  const lastTop = useRef(0)
+
+  const toEnd = () => {
+    view.current.scrollTop = view.current.scrollHeight
+  }
+  useLayoutEffect(() => {
+    // A prompt is also followed by the one who scrolled up before sending it
+    if (rows.at(-1)?.kind === 'prompt') follow.current = true
+    if (follow.current) toEnd()
+  }, [rows, queued, expand])
+  useEffect(() => {
+    const observer = new ResizeObserver(() => {
+      if (follow.current) toEnd()
+    })
+    observer.observe(view.current)
+    return () => observer.disconnect()
+  }, [])
+  const onScroll = () => {
+    const { scrollHeight, scrollTop, clientHeight } = view.current
+    // Resizing can also leave the end, but only the user scrolls up from it
+    if (scrollHeight - scrollTop - clientHeight < 10) follow.current = true
+    else if (scrollTop < lastTop.current) follow.current = false
+    lastTop.current = scrollTop
+  }
+
+  return html`
+    <div id="log" ref=${view} onScroll=${onScroll}>
+      ${!rows.length && html`<div class="hint">Claude works in ${cwd} without asking for permission. Type / for commands.</div>`}
+      ${rows.map((row) => html`<${Row} key=${row.key} row=${row} cwd=${cwd} expand=${expand} />`)}
+      ${queued.map((text, at) => html`
+        <div key=${`queued-${at}`} class="row prompt queued">
+          <time>${'queued'.padEnd(8)}</time><span class="mark">></span><div class="body text">${text}</div>
+        </div>`)}
+    </div>
+  `
+}
+
+class Row extends Component {
+  shouldComponentUpdate(next) {
+    return next.row !== this.props.row || next.expand !== this.props.expand || next.cwd !== this.props.cwd
+  }
+
+  render({ row, cwd, expand }) {
+    const at = new Date(row.time)
+    const state = row.kind === 'tool' && (row.result ? row.result.failed && 'failed' : 'pending')
+    return html`
+      <div class=${`row ${row.kind} ${state || ''}`}>
+        <time title=${at.toLocaleString()}>${at.toLocaleTimeString('en-GB')}</time>
+        <span class="mark" style=${{ marginLeft: row.depth ? `${row.depth * 2}ch` : 0 }}>${MARKS[row.kind] ?? '●'}</span>
+        <${BODIES[row.kind] ?? Text} row=${row} cwd=${cwd} expand=${expand} />
+      </div>
+    `
+  }
+}
+
+const MARKS = { prompt: '>', interrupted: '└' }
+const BODIES = { text: Answer, thinking: Thinking, tool: Tool }
+
+function Text({ row }) {
+  return html`<div class=${`body text ${row.kind === 'interrupted' ? 'error' : ''}`}>${row.text}</div>`
+}
+
+/** The text as Claude wrote it, with its code and bold styled but their marks kept. */
+function Answer({ row }) {
+  const parts = row.text.split(/^(```[^]*?(?:^```$|$(?![^])))/m)
+  return html`<div class="body text">${parts.map((part, at) => (at % 2
+    ? html`<span class="fence">${part}</span>`
+    // The fence is a block of its own, so the line breaks around it aren't needed
+    : inline(part.replace(at > 0 ? /^\n/ : '', '').replace(at < parts.length - 1 ? /\n$/ : '', ''))))}</div>`
+}
+
+function inline(text) {
+  return text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((part, at) => {
+    if (at % 2 === 0) return part
+    return part.startsWith('`') ? html`<code>${part}</code>` : html`<b>${part}</b>`
+  })
+}
+
+function Thinking({ row: { text }, expand }) {
+  return html`
+    <details class="body" open=${expand}>
+      <summary>thinking<span class="preview">  ${text.slice(0, 500).replace(/\s+/g, ' ')}</span></summary>
+      <div class="text">${text}</div>
+    </details>
+  `
+}
+
+function Tool({ row: { name, input, result }, cwd, expand }) {
+  const [open, setOpen] = useState(false)
+  const all = open || expand
+  const shown = argument(input, cwd)
+  return html`
+    <div class=${`body ${all ? 'open' : ''}`}>
+      <div class="call" title=${shown}>
+        <span class="name">${name === 'Edit' ? 'Update' : name}</span>${shown && `(${shown})`}
+      </div>
+      <${Result} name=${name} input=${input} result=${result} all=${all} onToggle=${() => setOpen(!open)} />
+    </div>
+  `
+}
+
+/** The argument that says most about a call. */
+function argument(input, cwd) {
+  const path = input.file_path ?? input.notebook_path
+  if (path) return path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path
+  return input.command ?? input.pattern ?? input.url ?? input.query ?? input.description
+    ?? Object.values(input).find((value) => typeof value === 'string') ?? ''
+}
+
+function Result({ name, input, result, all, onToggle }) {
+  if (input.todos) {
+    return html`<div class="result diff"><span class="mark">└</span><div>${input.todos.map(({ content, status }) => html`
+      <div class=${status === 'completed' ? 'note' : ''}>${status === 'completed' ? '☒' : '☐'} ${status === 'in_progress' ? html`<b>${content}</b>` : content}</div>`)}
+    </div></div>`
+  }
+  if (!result) return null
+  const patch = !result.failed && result.details?.structuredPatch
+  if (patch?.length) return html`<${Diff} patch=${patch} />`
+
+  const count = name === 'Read' && !result.failed && result.details?.file?.numLines
+  const lines = result.text.trimEnd().split('\n')
+  // A single hidden line would take as much space as the text that says so
+  const fits = lines.length <= RESULT_LINES + 1
+  const shown = all ? result.text.trimEnd() : count ? `${count} lines` : lines.slice(0, fits ? undefined : RESULT_LINES).join('\n')
+  if (!shown) return null
+  const more = count ? 'show' : `… ${lines.length - RESULT_LINES} more lines`
+  return html`
+    <div class=${`result ${result.failed ? 'failed' : ''}`}>
+      <span class="mark">└</span>
+      <div>${shown}${(count || !fits) && html`${count && !all ? ' ' : '\n'}<button onClick=${onToggle}>${all ? 'show less' : more}</button>`}</div>
+    </div>
+  `
+}
+
+function Diff({ patch }) {
+  const lines = []
+  let added = 0
+  let removed = 0
+  for (const hunk of patch) {
+    let before = hunk.oldStart
+    let after = hunk.newStart
+    for (const line of hunk.lines) {
+      if (line.startsWith('-')) {
+        removed++
+        lines.push({ number: before++, kind: 'removed', line })
+      } else if (line.startsWith('+')) {
+        added++
+        lines.push({ number: after++, kind: 'added', line })
+      } else {
+        before++
+        lines.push({ number: after++, kind: '', line })
+      }
+    }
+  }
+  return html`
+    <div class="result diff">
+      <span class="mark">└</span>
+      <div>+${added} -${removed}${lines.map(({ number, kind, line }) => html`
+        <div class=${`line ${kind}`}><span>${number}</span><span>${line}</span></div>`)}
+      </div>
+    </div>
+  `
+}
+
+function Working({ startedAt, tokens, onInterrupt }) {
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => setTick((tick) => tick + 1), 120)
+    return () => clearInterval(timer)
+  }, [])
+  const seconds = Math.max(Math.floor((Date.now() - startedAt) / 1000), 0)
+  return html`
+    <div id="working">
+      ${SPINNER[tick % SPINNER.length]} Working… ${duration(seconds)} · ${thousands(tokens)} tokens · <button onClick=${onInterrupt}>esc to interrupt</button>
+    </div>
+  `
+}
+
+function Prompt({ prompts, commands, working, onSend, onInterrupt }) {
+  const [text, setText] = useState('')
+  const [height, setHeight] = useState()
+  const [selected, setSelected] = useState(0)
+  const [closed, setClosed] = useState(false)
+  // How many prompts back the box shows, and what was typed before
+  const history = useRef({ back: 0, draft: '' })
+  const box = useRef()
+  const caret = useRef()
+
+  const typed = /^\/(\S*)$/.exec(text)?.[1]
+  const menu = typed === undefined || closed ? [] : commands.filter(({ name }) => name.startsWith(typed))
+
+  useLayoutEffect(() => {
+    const { style } = box.current
+    style.height = 'auto'
+    style.height = height === undefined ? `${box.current.scrollHeight}px` : `${height}px`
+    if (caret.current !== undefined) box.current.setSelectionRange(caret.current, caret.current)
+    caret.current = undefined
+  }, [text, height])
+  useEffect(() => box.current.focus(), [])
+  useEffect(() => {
+    document.querySelector('#menu .selected')?.scrollIntoView({ block: 'nearest' })
+  }, [selected, menu.length])
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key !== 'Escape' || event.isComposing) return
+      if (menu.length) setClosed(true)
+      else if (working) onInterrupt()
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  })
+
+  const change = (text) => {
+    setText(text)
+    setSelected(0)
+    setClosed(false)
+  }
+  const send = (text) => {
+    if (!text.trim()) return
+    history.current = { back: 0, draft: '' }
+    change('')
+    onSend(text)
+  }
+  const complete = (name) => {
+    change(`/${name} `)
+    box.current.focus()
+  }
+  /** Shows an older or newer prompt, and returns whether there is one. */
+  const browse = (by) => {
+    const { back, draft } = history.current
+    const to = back + by
+    if (to < 0 || to > prompts.length) return false
+    history.current = { back: to, draft: back ? draft : text }
+    const shown = to ? prompts[prompts.length - to] : history.current.draft
+    setText(shown)
+    // A browsed command must not open the menu, which takes the same keys
+    setClosed(true)
+    // So that the same key goes on through the prompts, also past one with several lines
+    caret.current = by > 0 ? 0 : shown.length
+    return true
+  }
+  const onKeyDown = (event) => {
+    if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return
+    const { key, shiftKey } = event
+    const { selectionStart, selectionEnd, value } = box.current
+    let handled = true
+    if (menu.length && (key === 'ArrowUp' || key === 'ArrowDown')) {
+      setSelected((selected + (key === 'ArrowUp' ? menu.length - 1 : 1)) % menu.length)
+    } else if (menu.length && key === 'Tab') {
+      complete(menu[selected].name)
+    } else if (key === 'Enter' && !shiftKey) {
+      send(menu.length ? `/${menu[selected].name}` : text)
+    } else if (key === 'ArrowUp' && !shiftKey) {
+      handled = (selectionEnd === 0 || oneLine(box.current)) && browse(1)
+    } else if (key === 'ArrowDown' && !shiftKey) {
+      handled = (selectionStart === value.length || oneLine(box.current)) && browse(-1)
+    } else {
+      handled = false
+    }
+    if (handled) event.preventDefault()
+  }
+  const onDrag = (event) => {
+    if (!event.target.hasPointerCapture(event.pointerId)) return
+    const bottom = box.current.getBoundingClientRect().bottom
+    setHeight(Math.max(bottom - event.clientY - 10, 18))
+  }
+
+  return html`
+    <div id="divider" title="Drag to resize, double-click to reset"
+      onPointerDown=${(event) => event.target.setPointerCapture(event.pointerId)}
+      onPointerMove=${onDrag}
+      onDblClick=${() => setHeight(undefined)} />
+    ${menu.length > 0 && html`
+      <div id="menu">
+        ${menu.map(({ name, description }, at) => html`
+          <button key=${name} class=${at === selected ? 'selected' : ''} onClick=${() => complete(name)}>
+            <span>/${name}</span><span>${description}</span>
+          </button>`)}
+      </div>`}
+    <div id="prompt">
+      <span class="mark">></span>
+      <textarea ref=${box} rows="1" aria-label="Prompt" spellcheck=${false} value=${text}
+        onInput=${(event) => change(event.target.value)} onKeyDown=${onKeyDown} />
+    </div>
+  `
+}
+
+/** Whether the text takes one line, also after wrapping. */
+function oneLine(box) {
+  const height = box.style.height
+  box.style.height = 'auto'
+  const one = box.scrollHeight < 2 * parseFloat(getComputedStyle(box).lineHeight)
+  box.style.height = height
+  return one
+}
+
+function duration(seconds) {
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${seconds % 60}s`
+}
+
+function thousands(count) {
+  if (count < 1000) return count
+  return count < 10000 ? `${(count / 1000).toFixed(1)}k` : `${Math.round(count / 1000)}k`
+}
+
+render(html`<${App} />`, document.body)

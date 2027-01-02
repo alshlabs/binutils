@@ -1,0 +1,240 @@
+// Stands in for the server until Claude Code is connected. It sends the messages Claude Code
+// writes with `--output-format stream-json`, with made up content.
+
+const CWD = '/work/binutils'
+const MODEL = 'claude-opus-5-6'
+const SESSION = {
+  cwd: CWD,
+  branch: 'main',
+  model: MODEL,
+  version: '2.1.358',
+  window: 200000,
+  commands: [
+    { name: 'clear', description: 'Start a new conversation' },
+    { name: 'code-review', description: 'Review the current diff for bugs' },
+    { name: 'compact', description: 'Replace the conversation with a summary of it' },
+    { name: 'context', description: 'Show what fills the context' },
+    { name: 'cost', description: 'Show what this session cost' },
+    { name: 'init', description: 'Write a CLAUDE.md for this codebase' },
+    { name: 'model', description: 'Change the model' },
+    { name: 'security-review', description: 'Review the current diff for security problems' },
+    { name: 'simplify', description: 'Simplify the changed code' },
+  ],
+}
+
+let nextId = 0
+const id = (prefix) => `${prefix}_${nextId++}`
+
+const started = () => ({ type: 'web', subtype: 'started', session: SESSION })
+const queued = (prompts) => ({ type: 'web', subtype: 'queued', prompts })
+const prompt = (text) => ({ type: 'user', message: { role: 'user', content: text } })
+const assistant = (block, parent = null, messageId = id('msg')) => ({
+  type: 'assistant',
+  parent_tool_use_id: parent,
+  message: {
+    id: messageId,
+    role: 'assistant',
+    content: [block],
+    usage: { input_tokens: 12, cache_read_input_tokens: 40100, output_tokens: 620 },
+  },
+})
+const say = (text) => assistant({ type: 'text', text })
+const think = (thinking) => assistant({ type: 'thinking', thinking })
+const call = (toolId, name, input, parent) => assistant({ type: 'tool_use', id: toolId, name, input }, parent)
+const toolResult = (toolId, content, details, failed = false, parent = null) => ({
+  type: 'user',
+  parent_tool_use_id: parent,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolId, content, is_error: failed }] },
+  tool_use_result: details,
+})
+const tool = (name, input, content, details, failed, parent) => {
+  const toolId = id('toolu')
+  return [call(toolId, name, input, parent), toolResult(toolId, content, details, failed, parent)]
+}
+const read = (path, count, parent) => {
+  const content = Array.from({ length: count }, (_, at) => `${at + 1}\t// line ${at + 1}`).join('\n')
+  return tool('Read', { file_path: `${CWD}/${path}` }, content, { file: { numLines: count } }, false, parent)
+}
+const result = () => ({
+  type: 'result', subtype: 'success', is_error: false, modelUsage: { [MODEL]: { contextWindow: SESSION.window } },
+})
+const failure = (...errors) => ({ type: 'result', subtype: 'error_during_execution', is_error: true, errors })
+
+const TEST_OUTPUT = `running 9 tests
+test tests::removes_a_folder ... ok
+test tests::removes_a_file ... ok
+test tests::keeps_a_mount ... ok
+test tests::follows_no_links ... ok
+test tests::removes_read_only_files ... FAILED
+
+failures:
+
+---- tests::removes_read_only_files stdout ----
+Error: remove /tmp/.tmpQ3x/a
+
+Caused by:
+    Access is denied. (os error 5)
+
+test result: FAILED. 8 passed; 1 failed; 0 ignored; finished in 0.04s`
+
+function conversation() {
+  const agent = id('toolu')
+  const todos = (...statuses) => ({
+    todos: ['Clear the read-only flag', 'Add a test', 'Check the other callers']
+      .map((content, at) => ({ content, status: statuses[at] })),
+  })
+  return [
+    prompt('why does rrm fail on read-only files?'),
+    think('The user asks about rrm. I should look at how it deletes files.\n\nOn Windows a file with the read-only attribute cannot be removed, so the flag may have to be cleared first.'),
+    say("I'll look at how it deletes files."),
+    ...read('cmd/rrm/src/main.rs', 212),
+    ...tool('Bash', { command: 'cargo test -p rrm', description: 'Run the tests' }, TEST_OUTPUT, undefined, true),
+    ...tool('Grep', { pattern: 'remove_file' }, 'cmd/rrm/src/main.rs\ncmd/rrm/src/walk.rs'),
+    say('`rrm` removes files without clearing their **read-only** flag, which Windows refuses:\n\n```rust\nfs::remove_file(path)?;\n```\n\nShall I fix it?'),
+    result(),
+    prompt('yes, and add a test\nkeep it small'),
+    ...tool('TodoWrite', todos('in_progress', 'pending', 'pending'), 'ok'),
+    ...tool('Edit', { file_path: `${CWD}/cmd/rrm/src/main.rs` }, 'The file was updated', {
+      structuredPatch: [{
+        oldStart: 40, oldLines: 3, newStart: 40, newLines: 4,
+        lines: [
+          '   for path in files {',
+          '-    fs::remove_file(path)?;',
+          '+    clear_read_only(path)?;',
+          '+    fs::remove_file(path).with_context(|| format!("remove {}", path.display()))?;',
+          '   }',
+        ],
+      }],
+    }),
+    call(agent, 'Agent', { description: 'Find other callers', prompt: 'Find every caller of remove_file' }),
+    ...tool('Grep', { pattern: 'fs::remove_(file|dir)' }, 'cmd/rrm/src/walk.rs\nplatform/self_update/src/upgrade.rs', undefined, false, agent),
+    ...read('cmd/rrm/src/walk.rs', 88, agent),
+    toolResult(agent, 'Only `walk.rs` has the same problem.'),
+    ...tool('Bash', { command: 'cargo test -p rrm 2>&1 | tail -1' }, 'test result: ok. 10 passed; 0 failed; 0 ignored; finished in 0.05s'),
+    ...tool('TodoWrite', todos('completed', 'completed', 'completed'), 'ok'),
+    say('Fixed. `rrm` now clears the read-only flag before it removes a file, in `main.rs` and `walk.rs`.\n\n- The new test fails without the fix.\n- I did not run it on Windows.'),
+    result(),
+  ]
+}
+
+function long() {
+  const messages = []
+  while (messages.length < 3500) {
+    messages.push(
+      prompt(`Question ${messages.length}`),
+      ...read(`src/file_${messages.length}.rs`, 40),
+      ...tool('Bash', { command: 'cargo test' }, TEST_OUTPUT),
+      say('An answer with `code` that is long enough to wrap on a narrow window, as most answers are in practice.'),
+      result(),
+    )
+  }
+  return messages
+}
+
+/** Calls `onMessages` with lists of `{ time, message }`, now and whenever there are new ones. */
+export function connect(onMessages) {
+  const waiting = []
+  let turn
+  const emit = (...messages) => {
+    const time = Date.now()
+    onMessages(messages.map((message) => ({ time, message })))
+  }
+  const sleep = (ms, signal) => new Promise((resolve, reject) => {
+    signal.throwIfAborted()
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }, { once: true })
+  })
+
+  /** Writes one block as Claude Code does: in parts, then as a whole. */
+  const stream = async (type, text, signal) => {
+    const messageId = id('msg')
+    const event = (event) => ({ type: 'stream_event', parent_tool_use_id: null, event })
+    const block = (text) => ({ type, [type]: text })
+    emit(
+      event({ type: 'message_start', message: { id: messageId } }),
+      event({ type: 'content_block_start', index: 0, content_block: block('') }),
+    )
+    for (const part of text.match(/\s*\S+\s?/g)) {
+      await sleep(40, signal)
+      emit(event({ type: 'content_block_delta', index: 0, delta: { type: `${type}_delta`, [type]: part } }))
+    }
+    emit(
+      assistant(block(text), null, messageId),
+      event({ type: 'content_block_stop', index: 0 }),
+      event({ type: 'message_delta', usage: { output_tokens: Math.round(text.length / 4) } }),
+      event({ type: 'message_stop' }),
+    )
+  }
+
+  const answer = async (signal) => {
+    await sleep(500, signal)
+    await stream('thinking', 'This is a mock, so there is nothing to think about. I run a command to show what that looks like.', signal)
+    const toolId = id('toolu')
+    emit(call(toolId, 'Bash', { command: 'git status --short' }))
+    await sleep(2000, signal)
+    emit(toolResult(toolId, ' M cmd/claude/src/main.rs\n?? cmd/claude/src/cmd/'))
+    await stream('text', 'This answer is made up: Claude Code is **not connected** yet.\n\n```bash\nclaude web\n```\n\nPress `esc` while an answer is written to interrupt it, or send another prompt to queue it.', signal)
+  }
+
+  const run = async (text, forever) => {
+    turn = new AbortController()
+    const { signal } = turn
+    emit(prompt(text))
+    try {
+      do await answer(signal)
+      while (forever)
+      emit(result())
+    } catch (error) {
+      if (!signal.aborted) throw error
+      emit(prompt('[Request interrupted by user]'), failure())
+    }
+    turn = undefined
+    if (waiting.length) {
+      const next = waiting.shift()
+      emit(queued([...waiting]))
+      run(next)
+    }
+  }
+
+  const send = (text) => {
+    if (turn) {
+      waiting.push(text)
+      emit(queued([...waiting]))
+    } else {
+      run(text)
+    }
+  }
+
+  const state = location.hash.slice(1)
+  addEventListener('hashchange', () => location.reload())
+  const past = { '': conversation, working: conversation, error: conversation, long }[state]?.() ?? []
+  if (state === 'error') {
+    past.push(
+      prompt('now update the docs'),
+      failure('API Error: 529 The service is overloaded. Try again later.'),
+      prompt('try again'),
+      call(id('toolu'), 'Bash', { command: 'sleep 60' }),
+      { type: 'web', subtype: 'exited', error: 'Claude Code exited with status 1. The next prompt starts it again.\nError: out of memory' },
+    )
+  }
+  const from = Date.now() - past.length * 3000
+  onMessages([
+    { time: from, message: started() },
+    ...past.map((message, at) => ({ time: from + at * 3000, message })),
+  ])
+  if (state === 'working') {
+    run('now check the other crates', true)
+    send('and then update the README')
+  }
+  if (state === 'menu') {
+    setTimeout(() => {
+      const box = document.querySelector('textarea')
+      box.value = '/'
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  return { send, interrupt: () => turn?.abort() }
+}

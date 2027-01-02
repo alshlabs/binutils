@@ -2,12 +2,24 @@
 
 [Claude Code](https://code.claude.com/docs), started with extra environment variables. Nothing is downloaded when it runs.
 
-Every argument is forwarded to Claude Code:
+Every argument is forwarded to Claude Code, except the subcommand `web`:
 
 ```bash
 claude
 claude -p "task"
 ```
+
+## Web page
+
+```bash
+claude web
+```
+
+Serves a web page for Claude Code and prints its address, `http://127.0.0.1:7000` or the next free port up to 7099. Only this machine can open it. Ctrl+C stops it.
+
+**The page is a mock for now.** Its conversation is made up and Claude Code isn't started. These addresses show its states: `/`, `/#empty`, `/#working`, `/#menu`, `/#error` and `/#long`.
+
+`web` is only the subcommand as the first argument. To start Claude Code with the prompt "web", use `claude -- web`.
 
 ## Environment variables
 
@@ -43,4 +55,4 @@ There is no `self-update`. Delete the folder and extract the [latest release](ht
 
 ## License
 
-The wrapper is MIT. Claude Code is Anthropic's, under [its own terms](https://code.claude.com/docs/en/legal-and-compliance).
+The wrapper is MIT. The page of `claude web` includes [htm](https://github.com/developit/htm) (Apache-2.0) and [Preact](https://github.com/preactjs/preact) (MIT), with their licenses in [`platform/http/vendor`](../../platform/http/vendor). Claude Code is Anthropic's, under [its own terms](https://code.claude.com/docs/en/legal-and-compliance).
