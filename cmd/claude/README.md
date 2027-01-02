@@ -15,15 +15,17 @@ claude -p "task"
 claude web
 ```
 
-Serves a web page for Claude Code and prints its address, `http://127.0.0.1:7000` or the next free port up to 7099. Only this machine can open it. Ctrl+C stops it.
+Serves a web page for Claude Code and prints its address, `http://127.0.0.1:7000` or the next free port up to 7099. Ctrl+C stops it, and Claude in all its chats.
 
-The tabs at the top switch between chats, and `+ new` starts another one, and `×` closes one and stops Claude in it, after asking if it is still working. A closed chat can be resumed. Chats go on working while another is shown. Once a chat has started subagents, a second row of tabs lists them, and shows the conversation of each. The model's name at the bottom, or `/model`, changes the model of the chat.
+**Claude works in the current folder without asking for permission**, as with `--dangerously-skip-permissions`. Only this machine can open the page, and other websites can't use it, but other users of this machine can: don't run it where you don't trust them. As root, Claude Code refuses to work this way unless `IS_SANDBOX=1` is set.
 
-An empty chat lists the older conversations of the folder: choose one to resume it, also with Down and Enter. `/resume` opens that list from any chat.
+The tabs at the top switch between chats, and `+ new` starts another one, and `×` closes one and stops Claude in it, after asking if it is still working. A closed chat can be resumed. Chats go on working while another is shown, or while no browser shows the page. They all work in the same folder, so they can change each other's files. Once a chat has started subagents, a second row of tabs lists them, and shows the conversation of each. The model's name at the bottom, or `/model`, changes the model of the chat.
+
+An empty chat lists the older conversations of the folder: choose one to resume it, also with Down and Enter. `/resume` opens that list from any chat, and `/clear` replaces a chat with an empty one. A resumed conversation doesn't show its subagents. Don't continue a conversation here while it is open in a terminal, as both would write to it.
 
 Every conversation has its own address: `/<chat>`, or `/<chat>/<subagent>`.
 
-**The page is a mock for now.** Its conversation is made up and Claude Code isn't started. These addresses show its states: `/`, `/#empty`, `/#working`, `/#menu`, `/#error`, `/#tabs` and `/#long`.
+Enter sends a prompt and Shift+Enter starts a new line. A prompt sent while Claude works is queued. Esc interrupts Claude.
 
 `web` is only the subcommand as the first argument. To start Claude Code with the prompt "web", use `claude -- web`.
 

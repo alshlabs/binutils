@@ -421,9 +421,16 @@ version = "0.0.0-local"
 dependencies = [
  "anyhow",
  "clap",
+ "ctrlc",
  "dunce",
+ "jiff",
  "platform-exec",
  "platform-http",
+ "platform-rpc",
+ "platform-subagent-mcp",
+ "serde_json",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

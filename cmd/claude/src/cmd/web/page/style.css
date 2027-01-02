@@ -32,6 +32,7 @@ section.active { visibility: visible; }
 .resume span:nth-child(4) { width: 5ch; text-align: right; }
 .resume button { padding: 1px 8px; }
 .missing { padding: 4px 8px; }
+.lost { flex: none; padding: 1px 8px; background: #b00; color: #fff; }
 .logs { flex: 1; min-height: 0; position: relative; }
 .log { position: absolute; inset: 0; overflow: auto; padding: 4px 8px; visibility: hidden; }
 .log.shown { visibility: inherit; }

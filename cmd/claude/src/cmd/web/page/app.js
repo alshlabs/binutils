@@ -1,7 +1,7 @@
 import {
   Component, html, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
 } from '/vendor/htm-preact.js'
-import { connect } from '/mock.js'
+import { claude, connect } from '/claude.js'
 import { PreactRouter, useRouter, useRouteParams } from '/router.js'
 import { addToChats, outputTokens } from '/transcript.js'
 
@@ -11,13 +11,31 @@ const SPINNER = '·✢✳✶✻✽✻✶✳✢'
 // `[{ id, transcript }]`, in the order they were started. Popovers are outside of `App`, so it isn't
 // its state
 let chats = []
+let connected = true
+// Those that were closed in another browser window while this one showed them
+const closed = new Set()
 const views = new Set()
-const claude = connect((messages) => {
-  chats = addToChats(chats, messages)
+const updateViews = () => {
   for (const update of views) update()
+}
+connect((messages, first) => {
+  const [, shown] = location.pathname.split('/')
+  if (!first && messages.some(({ chat, message }) => chat === shown && message.subtype === 'closed')) closed.add(shown)
+  chats = addToChats(first ? [] : chats, messages)
+  connected = true
+  updateViews()
+}, () => {
+  connected = false
+  updateViews()
 })
 // Popovers are shown in the chat that is active, which moves this element to itself
 const popover = document.createElement('div')
+
+/** Shows a chat in the place of one that is gone, unless it is already shown. */
+function replaceShown(id) {
+  // Navigating to the same address takes the focus from the prompt
+  if (location.pathname !== `/${id}`) navigation.navigate(`/${id}`, { history: 'replace' })
+}
 
 function useChats() {
   const [, update] = useReducer(() => ({}), {})
@@ -41,10 +59,17 @@ function App() {
   // The address can be that of an older conversation, which isn't open yet
   const [missing, setMissing] = useState()
   const unknown = job && first && !active
+  const next = unknown && (chats.find(({ replaces }) => replaces === job)?.id ?? (closed.has(job) && first))
   useEffect(() => {
-    if (unknown) claude.resume(job).then((found) => !found && setMissing(job))
-  }, [job, unknown])
+    if (next) {
+      closed.delete(job)
+      replaceShown(next)
+    } else if (unknown) {
+      claude.resume(job).then((found) => !found && setMissing(job))
+    }
+  }, [job, unknown, next])
   const create = async () => navigation.navigate(`/${await claude.create()}`)
+  const clear = async (id) => replaceShown(await claude.create(id))
   const close = async (id) => {
     const at = chats.findIndex((chat) => chat.id === id)
     const { working, agents } = chats[at].transcript
@@ -68,11 +93,12 @@ function App() {
   // The other chats are only hidden, so that they keep their draft and scroll position
   return html`
     <${Tabs} chats=${chats} selected=${job} onNew=${create} onClose=${close} />
+    ${!connected && html`<div class="lost">There is no connection to claude web. Is it still running?</div>`}
     <main>
       ${unknown && missing === job && html`<div class="missing">There is no chat ${job}</div>`}
       ${chats.map((chat) => html`
         <${Chat} key=${chat.id} id=${chat.id} transcript=${chat.transcript} active=${chat === active}
-          subagent=${chat === active ? subagent : undefined} open=${chats.length} onNew=${create} />`)}
+          subagent=${chat === active ? subagent : undefined} open=${chats.length} onNew=${create} onClear=${clear} />`)}
     </main>
   `
 }
@@ -124,7 +150,7 @@ function Agents({ chat, agents, selected }) {
 }
 
 /** `subagent` is the one whose conversation is shown. */
-function Chat({ id, transcript, active, subagent, open, onNew }) {
+function Chat({ id, transcript, active, subagent, open, onNew, onClear }) {
   const router = useRouter()
   const models = router.href({ popover: 'model' })
   const [expand, setExpand] = useState(false)
@@ -135,6 +161,7 @@ function Chat({ id, transcript, active, subagent, open, onNew }) {
     () => rows.filter((row) => row.kind === 'prompt' && !row.parent).map((row) => row.text),
     [rows],
   )
+  const commands = useMemo(() => [...session.commands, RESUME], [session.commands])
   const empty = !rows.length && !queued.length
   const send = (text) => {
     if (text.trim() === '/model') {
@@ -146,8 +173,13 @@ function Chat({ id, transcript, active, subagent, open, onNew }) {
       if (!empty) onNew()
       return
     }
+    // Claude Code would go on under another id, which no address leads to
+    if (/^\/(clear|new|reset)(\s|$)/.test(text)) {
+      if (!empty) onClear(id)
+      return
+    }
     if (subagent) navigation.navigate(`/${id}`)
-    claude.send(id, text)
+    return claude.send(id, text)
   }
   const percent = session.window && context && ` (${Math.round((context / session.window) * 100)}%)`
   return html`
@@ -163,7 +195,7 @@ function Chat({ id, transcript, active, subagent, open, onNew }) {
           <//>`)}
       </div>
       ${working && html`<${Working} tokens=${outputTokens(transcript)} onInterrupt=${interrupt} />`}
-      <${Prompt} prompts=${prompts} commands=${session.commands} working=${working} active=${active}
+      <${Prompt} prompts=${prompts} commands=${commands} working=${working} active=${active}
         onSend=${send} onInterrupt=${interrupt} />
       <footer>
         <label><input type="checkbox" checked=${expand} onChange=${(event) => setExpand(event.target.checked)} /> expand</label>
@@ -176,10 +208,12 @@ function Chat({ id, transcript, active, subagent, open, onNew }) {
 }
 
 const NONE = []
+const RESUME = { name: 'resume', description: 'Continue an older conversation' }
 
 /** The conversation with Claude, or `of` a subagent. */
 function Log({ all, of, shown, queued, cwd, expand, children }) {
-  const rows = useMemo(() => all.filter((row) => row.parent === of), [all, of])
+  // Claude Code doesn't tell all of its thinking
+  const rows = useMemo(() => all.filter((row) => row.parent === of && (row.kind !== 'thinking' || row.text)), [all, of])
   const view = useRef()
   const follow = useRef(true)
   const lastTop = useRef(0)
@@ -199,8 +233,7 @@ function Log({ all, of, shown, queued, cwd, expand, children }) {
     observer.observe(view.current)
     return () => observer.disconnect()
   }, [])
-  const onScroll = () => {
-    const { scrollHeight, scrollTop, clientHeight } = view.current
+  const onScroll = ({ currentTarget: { scrollHeight, scrollTop, clientHeight } }) => {
     // Resizing can also leave the end, but only the user scrolls up from it
     if (scrollHeight - scrollTop - clientHeight < 10) follow.current = true
     else if (scrollTop < lastTop.current) follow.current = false
@@ -212,8 +245,8 @@ function Log({ all, of, shown, queued, cwd, expand, children }) {
       ${!rows.length && !of && html`<div class="hint">Claude works in ${cwd} without asking for permission. Type / for commands.</div>`}
       ${children}
       ${rows.map((row) => html`<${Row} key=${row.key} row=${row} cwd=${cwd} expand=${expand} />`)}
-      ${queued.map((text, at) => html`
-        <div key=${`queued-${at}`} class="row prompt queued">
+      ${queued.map(({ uuid, text }) => html`
+        <div key=${uuid} class="row prompt queued">
           <span>></span><div class="body text">${text}</div><time>queued</time>
         </div>`)}
     </div>
@@ -223,26 +256,27 @@ function Log({ all, of, shown, queued, cwd, expand, children }) {
 /** The older conversations of this folder. One that is chosen takes the place of the empty chat. */
 function Resume({ chat, open }) {
   const [past, setPast] = useState([])
+  const [error, setError] = useState()
   const [all, setAll] = useState(false)
   useEffect(() => {
-    claude.past().then(setPast)
+    claude.past().then(setPast, ({ message }) => setError(message))
     // A chat that is opened leaves the list, and one that is closed joins it
   }, [open])
+  if (error) return html`<div class="error">The older conversations can't be listed: ${error}</div>`
   if (!past.length) return null
 
   const onClick = async (event, id) => {
     // Those open it in another browser tab
     if (event.ctrlKey || event.metaKey || event.shiftKey) return
     event.preventDefault()
-    await claude.resume(id, chat)
-    navigation.navigate(`/${id}`, { history: 'replace' })
+    if (await claude.resume(id, chat)) replaceShown(id)
   }
   return html`
     <b class="past">Resume</b>
     <div class="resume" onKeyDown=${moveFocus}>
       ${past.slice(0, all ? undefined : PAST_SHOWN).map(({ id, time, title, branch, context }) => html`
         <a key=${id} href=${`/${id}`} title=${`${title}\n${new Date(time).toLocaleString()}`} onClick=${(event) => onClick(event, id)}>
-          <span>${age((Date.now() - time) / 1000)}</span><span>${title}</span><span>${branch}</span><span>${thousands(context)}</span>
+          <span>${age((Date.now() - time) / 1000)}</span><span>${title}</span><span>${branch}</span><span>${context && thousands(context)}</span>
         </a>`)}
       ${!all && past.length > PAST_SHOWN && html`<button onClick=${() => setAll(true)}>… ${past.length - PAST_SHOWN} more</button>`}
     </div>
@@ -495,11 +529,11 @@ function Prompt({ prompts, commands, working, active, onSend, onInterrupt }) {
     setSelected(0)
     setClosed(false)
   }
-  const send = (text) => {
+  const send = async (text) => {
     if (!text.trim()) return
     history.current = { back: 0, draft: '' }
     change('')
-    onSend(text)
+    if (await onSend(text) === false) change(text)
   }
   const complete = (name) => {
     change(`/${name} `)

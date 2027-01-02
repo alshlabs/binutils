@@ -2,8 +2,8 @@
 //! environment variables.
 //!
 //! The wrapper adds one subcommand: `claude web` serves a web page for Claude Code on the first
-//! free port from 7000, to this machine only. For now the page is a mock: its conversation is
-//! made up, and Claude Code isn't started.
+//! free port from 7000, to this machine only. It runs Claude Code in the current folder without
+//! permission checks, one process per chat, and stops them when it ends.
 //!
 //! The release archive holds everything, and works from any folder:
 //!
@@ -22,6 +22,7 @@ mod cmd;
 use std::env;
 use std::ffi::OsString;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 
 use anyhow::Context;
@@ -37,21 +38,32 @@ fn main() -> anyhow::Result<()> {
     return web::main(&web::ClaudeWebCommand::parse_from(args));
   }
 
+  let claude = claude_path()?;
+  let mut cmd = claude_command(&claude);
+  cmd.args(args);
+  match exec(&mut cmd).with_context(|| format!("run {}", claude.display()))? {}
+}
+
+fn claude_path() -> anyhow::Result<PathBuf> {
   let exe = dunce::canonicalize(env::current_exe()?)?;
-  let claude = exe
+  let root = exe
     .parent()
     .and_then(Path::parent)
-    .with_context(|| format!("no install folder for {}", exe.display()))?
-    .join("lib")
-    .join(format!("claude{}", env::consts::EXE_SUFFIX));
+    .with_context(|| format!("no install folder for {}", exe.display()))?;
+  Ok(
+    root
+      .join("lib")
+      .join(format!("claude{}", env::consts::EXE_SUFFIX)),
+  )
+}
 
-  let mut cmd = Command::new(&claude);
-  cmd.args(args).env("DISABLE_UPDATES", "1");
+fn claude_command(claude: &Path) -> Command {
+  let mut cmd = Command::new(claude);
+  cmd.env("DISABLE_UPDATES", "1");
   if env::var_os("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN").is_none() {
     cmd.env("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN", "1");
   }
-
-  match exec(&mut cmd).with_context(|| format!("run {}", claude.display()))? {}
+  cmd
 }
 
 /// Only as the first argument: after an option it can be that option's value, or a prompt.

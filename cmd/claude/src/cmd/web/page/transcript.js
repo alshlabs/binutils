@@ -3,12 +3,13 @@
  * stream-json`, and `web` messages from the server around it.
  */
 const EMPTY_TRANSCRIPT = {
-  session: { commands: [] },
+  session: { commands: [], models: [] },
   rows: [],
   nextKey: 0,
   // The subagents: `id` is that of the call that started them, and the `parent` of their rows;
   // `task` is their own
   agents: [],
+  // `{ uuid, text }` of the prompts Claude Code hasn't taken yet
   queued: [],
   working: false,
   startedAt: undefined,
@@ -21,7 +22,7 @@ const EMPTY_TRANSCRIPT = {
 
 /**
  * Adds `[{ chat, time, message }]` to `[{ id, transcript }]`, each to its own chat or a new one.
- * `started` can name a chat that the new one takes the place of.
+ * `started` can name a chat that the new one takes the place of, which is kept as `replaces`.
  * `closed` is the last message of a chat.
  */
 export function addToChats(chats, messages) {
@@ -32,9 +33,10 @@ export function addToChats(chats, messages) {
       if (own !== -1) next.splice(own, 1)
       continue
     }
-    const at = own === -1 ? next.findIndex((chat) => chat.id === added[0].message.replaces) : own
+    const replaces = next[own]?.replaces ?? added[0].message.replaces
+    const at = own === -1 ? next.findIndex((chat) => chat.id === replaces) : own
     const transcript = addMessages(next[own]?.transcript ?? EMPTY_TRANSCRIPT, added)
-    next.splice(at === -1 ? next.length : at, 1, { id, transcript })
+    next.splice(at === -1 ? next.length : at, 1, { id, replaces, transcript })
   }
   return next
 }
@@ -59,11 +61,18 @@ function add(next, time, message) {
       break
     case 'system':
       if (message.subtype === 'init') {
-        const { cwd, model } = message
-        next.session = { ...next.session, cwd, model }
+        // Claude Code also starts turns by itself, when a background task ends
+        startTurn(next, time)
+        next.session = { ...next.session, model: message.model }
+      } else if (message.subtype === 'compact_boundary') {
+        next.context = message.compact_metadata?.post_tokens
+        push(next, { time, kind: 'note', text: 'The conversation until here was compacted' })
       } else {
-        addAgent(next, message)
+        addAgent(next, time, message)
       }
+      break
+    case 'command_lifecycle':
+      takeQueued(next, time, message)
       break
     case 'stream_event':
       if (!parent) addStream(next, time, message.event)
@@ -81,20 +90,44 @@ function add(next, time, message) {
 }
 
 function addWeb(next, time, message) {
-  if (message.subtype === 'started') next.session = message.session
-  if (message.subtype === 'model') next.session = { ...next.session, model: message.model }
-  if (message.subtype === 'queued') next.queued = message.prompts
-  if (message.subtype === 'exited') {
+  const { subtype, uuid, text, error } = message
+  if (subtype === 'started' || subtype === 'session') next.session = { ...next.session, ...message.session }
+  if (subtype === 'error') push(next, { time, kind: 'error', text: error })
+  if (subtype === 'prompt') {
+    if (next.working) next.queued = [...next.queued, { uuid, text }]
+    else addPrompt(next, time, text)
+  }
+  if (subtype === 'exited') {
+    for (const { text } of next.queued) push(next, { time, kind: 'prompt', text })
+    next.queued = []
     endTurn(next, time)
     for (const { id } of next.agents) stopTools(next, id)
     next.agents = next.agents.map((agent) => (agent.status === 'running' ? { ...agent, status: 'stopped' } : agent))
-    push(next, { time, kind: 'error', text: message.error })
+    push(next, { time, kind: 'error', text: error })
   }
 }
 
-function addAgent(next, { subtype, tool_use_id: id, task_id: task, description, subagent_type: type, status }) {
+/** Claude Code takes a prompt from its queue, between turns or during one, or drops it. */
+function takeQueued(next, time, { command_uuid: id, state }) {
+  const prompt = next.queued.find(({ uuid }) => uuid === id)
+  if (!prompt || state === 'queued') return
+  next.queued = next.queued.filter((other) => other !== prompt)
+  if (state === 'started') addPrompt(next, time, prompt.text)
+}
+
+function addPrompt(next, time, text) {
+  startTurn(next, time)
+  push(next, { time, kind: 'prompt', text })
+}
+
+function startTurn(next, time) {
+  if (!next.working) Object.assign(next, { working: true, startedAt: time, tokens: 0 })
+}
+
+function addAgent(next, time, { subtype, tool_use_id: id, task_id: task, description, subagent_type: type, status, prompt }) {
   if (subtype === 'task_started' && type) {
-    next.agents = [...next.agents, { id, task, type, description, status: 'running' }]
+    next.agents = [...next.agents, { id, task, type, description, status: 'running', prompt }]
+    push(next, { time, kind: 'prompt', text: prompt }, id)
     return
   }
   const change = {
@@ -106,12 +139,16 @@ function addAgent(next, { subtype, tool_use_id: id, task_id: task, description, 
   if (status) stopTools(next, id)
 }
 
+/** The blocks of an answer that are shown. */
+const SHOWN = ['text', 'thinking', 'tool_use']
+
 function addStream(next, time, event) {
   if (event.type === 'message_start') {
     next.stream = { id: event.message.id, blocks: {}, characters: 0 }
   }
   if (event.type === 'content_block_start') {
     const { type, id, name } = event.content_block
+    if (!SHOWN.includes(type)) return
     const row = type === 'tool_use' ? { time, kind: 'tool', id, name, input: {} } : { time, kind: type, text: '' }
     const blocks = { ...next.stream.blocks, [event.index]: push(next, row) }
     next.stream = { ...next.stream, blocks }
@@ -130,17 +167,27 @@ function addStream(next, time, event) {
   }
 }
 
-function addAssistant(next, time, { id, content, usage }, parent) {
+function addAssistant(next, time, { id, model, content, usage }, parent) {
+  const streamed = !parent && next.stream.id === id ? Object.values(next.stream.blocks) : []
   for (const block of content) {
     if (block.type === 'tool_use') {
       const { id, name, input } = block
-      const known = update(next, (row) => row.id === id, () => ({ input }))
+      const known = update(next, (row) => row.id === id, () => ({ time, input }))
       if (!known) push(next, { time, kind: 'tool', id, name, input }, parent)
-    } else if (parent || next.stream.id !== id) {
-      push(next, { time, kind: block.type, text: block.text ?? block.thinking }, parent)
+    } else if (SHOWN.includes(block.type)) {
+      const text = block.text ?? block.thinking
+      // The parts can be incomplete, as the server drops them once it has the whole. Its time is
+      // the one that is also there after a reload
+      const known = update(
+        next,
+        (row) => streamed.includes(row.key) && row.kind === block.type && !row.whole,
+        () => ({ time, text, whole: true }),
+      )
+      if (!known && text) push(next, { time, kind: block.type, text }, parent)
     }
   }
-  if (usage && !parent) {
+  // Claude Code writes errors and the output of commands as answers that used no tokens
+  if (usage && !parent && model !== '<synthetic>') {
     next.context = usage.input_tokens + (usage.cache_read_input_tokens ?? 0)
       + (usage.cache_creation_input_tokens ?? 0) + usage.output_tokens
   }
@@ -152,19 +199,17 @@ function addUser(next, time, { message, tool_use_result: details }, parent) {
     : message.content
   for (const block of blocks) {
     if (block.type === 'tool_result') {
-      const result = { text: resultText(block.content), failed: block.is_error, details }
+      const result = { text: resultText(details?.report ?? block.content), failed: block.is_error, details }
       update(next, (row) => row.id === block.tool_use_id, () => ({ result }))
     } else if (block.type === 'text' && parent) {
-      push(next, { time, kind: 'prompt', text: block.text }, parent)
-    } else if (block.type === 'text') {
-      if (block.text.startsWith('[Request interrupted by user')) {
-        endTurn(next, time)
-        push(next, { time, kind: 'interrupted', text: 'Interrupted' })
-      } else {
-        if (!next.working) Object.assign(next, { working: true, startedAt: time, tokens: 0 })
-        push(next, { time, kind: 'prompt', text: block.text })
-      }
+      // The first one is already there, from the start of the subagent
+      const first = next.agents.some(({ id, prompt }) => id === parent && prompt === block.text)
+      if (!first) push(next, { time, kind: 'prompt', text: block.text }, parent)
+    } else if (block.type === 'text' && block.text.startsWith('[Request interrupted by user')) {
+      endTurn(next, time)
+      push(next, { time, kind: 'interrupted', text: 'Interrupted' })
     }
+    // The server tells the other prompts, as Claude Code repeats only some of them
   }
 }
 
@@ -180,7 +225,10 @@ function addResult(next, time, { is_error: failed, result, errors, modelUsage })
   const window = modelUsage?.[next.session.model]?.contextWindow
   if (window) next.session = { ...next.session, window }
   if (failed && !interrupted) {
-    push(next, { time, kind: 'error', text: result || errors?.join('\n') || 'The turn failed' })
+    const text = result || errors?.join('\n') || 'The turn failed'
+    // An error of the API is also written as an answer
+    const known = update(next, (row) => !row.parent && row.kind === 'text' && row.text === text, () => ({ kind: 'error' }))
+    if (!known) push(next, { time, kind: 'error', text })
   }
 }
 
