@@ -26,7 +26,9 @@ header > :last-child { margin-left: auto; }
 .row time { flex: none; opacity: 0.6; white-space: pre; }
 .body { flex: 1; min-width: 0; }
 .text, .line > :last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
-.prompt { margin: 0 -8px; padding: 1px 8px; background: light-dark(#ddd, #333); font-weight: bold; }
+.prompt, .row.text { margin: 0 -8px; padding: 1px 8px; }
+.prompt { background: light-dark(#ddd, #333); font-weight: bold; }
+.row.text { background: light-dark(#f2f2f2, #222); }
 .queued, .thinking > :not(time), .note, .result, .working, .hint { opacity: 0.6; }
 .queued { font-weight: normal; }
 .error, .removed { color: light-dark(#b00, #f66); }
