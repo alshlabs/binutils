@@ -162,14 +162,14 @@ function Chat({ id, transcript, active, subagent, open, onNew }) {
             ${!of && empty && html`<${Resume} chat=${id} open=${open} />`}
           <//>`)}
       </div>
-      ${working && html`<${Working} startedAt=${startedAt} tokens=${outputTokens(transcript)} onInterrupt=${interrupt} />`}
+      ${working && html`<${Working} tokens=${outputTokens(transcript)} onInterrupt=${interrupt} />`}
       <${Prompt} prompts=${prompts} commands=${session.commands} working=${working} active=${active}
         onSend=${send} onInterrupt=${interrupt} />
       <footer>
         <label><input type="checkbox" checked=${expand} onChange=${(event) => setExpand(event.target.checked)} /> expand</label>
         <span class="folder" title=${session.cwd}>${session.cwd} <b>${session.branch}</b></span>
         <a href=${models} title="Change the model">${session.model}</a>
-        <span>${!working && seconds !== undefined && html`<span class="note">${duration(seconds)}</span>`} ${context && thousands(context)}${percent}</span>
+        <span><span class="note">${working ? html`<${Timer} startedAt=${startedAt} />` : seconds !== undefined && duration(seconds)}</span> ${context && thousands(context)}${percent}</span>
       </footer>
     </section>
   `
@@ -422,16 +422,25 @@ function Diff({ patch }) {
     <div class=${`line ${kind}`}><span>${number}</span><span>${line}</span></div>`)
 }
 
-function Working({ startedAt, tokens, onInterrupt }) {
+function useTick() {
   const [tick, setTick] = useState(0)
   useEffect(() => {
     const timer = setInterval(() => setTick((tick) => tick + 1), 120)
     return () => clearInterval(timer)
   }, [])
-  const seconds = Math.max(Math.floor((Date.now() - startedAt) / 1000), 0)
+  return tick
+}
+
+function Timer({ startedAt }) {
+  useTick()
+  return duration(Math.max(Math.floor((Date.now() - startedAt) / 1000), 0))
+}
+
+function Working({ tokens, onInterrupt }) {
+  const tick = useTick()
   return html`
     <div class="working">
-      ${SPINNER[tick % SPINNER.length]} Working… ${duration(seconds)} · ${thousands(tokens)} tokens · <button onClick=${onInterrupt}>esc to interrupt</button>
+      ${SPINNER[tick % SPINNER.length]} Working… ${thousands(tokens)} tokens · <button onClick=${onInterrupt}>esc to interrupt</button>
     </div>
   `
 }
