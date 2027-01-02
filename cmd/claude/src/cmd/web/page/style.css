@@ -4,13 +4,13 @@ button, textarea { font: inherit; color: inherit; background: none; border: 0; b
 button { cursor: pointer; text-align: left; text-decoration: underline; }
 
 nav { flex: none; display: flex; border-bottom: 1px solid; }
-.chats { background: light-dark(#cdf, #024); }
-.agents { background: light-dark(#fe9, #540); }
+.chats { background: light-dark(#fe9, #540); }
+.agents { background: light-dark(#cdf, #024); }
 nav > div { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
 nav button { flex: 0 1 auto; min-width: 12ch; max-width: 30ch; padding: 1px 8px; border-right: 1px solid; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
 nav > button { flex: none; min-width: 0; margin-left: -1px; border-left: 1px solid; }
-.chats .selected { background: #39f; color: #000; }
-.agents .selected { background: #fb0; color: #000; }
+.chats .selected { background: #fb0; color: #000; }
+.agents .selected { background: #39f; color: #000; }
 .agents button { min-width: 0; max-width: min(60ch, 80vw); flex: none; }
 main { flex: 1; min-height: 0; position: relative; }
 section { position: absolute; inset: 0; display: flex; flex-direction: column; visibility: hidden; }
