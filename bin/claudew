@@ -1,0 +1,3 @@
+#!/bin/sh
+
+exec watchexec -w cmd -w platform -e rs,js,css,html -r -d 300 -- claude "$@"
