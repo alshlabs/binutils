@@ -1,22 +1,36 @@
 import {
-  Component, html, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  Component, html, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
 } from '/vendor/htm-preact.js'
 import { connect } from '/mock.js'
-import { PreactRouter, useRouteParams } from '/router.js'
+import { PreactRouter, useRouter, useRouteParams } from '/router.js'
 import { addToChats, outputTokens } from '/transcript.js'
 
 const PAST_SHOWN = 10
 const SPINNER = '·✢✳✶✻✽✻✶✳✢'
 
-function App() {
-  // `[{ id, transcript }]`, in the order they were started
-  const [chats, setChats] = useState([])
-  const { job, subagent } = useRouteParams()
-  const claude = useRef()
+// `[{ id, transcript }]`, in the order they were started. Popovers are outside of `App`, so it isn't
+// its state
+let chats = []
+const views = new Set()
+const claude = connect((messages) => {
+  chats = addToChats(chats, messages)
+  for (const update of views) update()
+})
+// Popovers are shown in the chat that is active, which moves this element to itself
+const popover = document.createElement('div')
 
-  useEffect(() => {
-    claude.current = connect((messages) => setChats((chats) => addToChats(chats, messages)))
+function useChats() {
+  const [, update] = useReducer(() => ({}), {})
+  useLayoutEffect(() => {
+    views.add(update)
+    return () => views.delete(update)
   }, [])
+  return chats
+}
+
+function App() {
+  const chats = useChats()
+  const { job, subagent } = useRouteParams()
 
   const first = chats[0]?.id
   useEffect(() => {
@@ -28,20 +42,20 @@ function App() {
   const [missing, setMissing] = useState()
   const unknown = job && first && !active
   useEffect(() => {
-    if (unknown) claude.current.resume(job).then((found) => !found && setMissing(job))
+    if (unknown) claude.resume(job).then((found) => !found && setMissing(job))
   }, [job, unknown])
-  const create = async () => navigation.navigate(`/${await claude.current.create()}`)
+  const create = async () => navigation.navigate(`/${await claude.create()}`)
   const close = async (id) => {
     const at = chats.findIndex((chat) => chat.id === id)
     const { working, agents } = chats[at].transcript
     const running = working || agents.some(({ status }) => status === 'running')
     if (running && !confirm('Claude is still working in this chat. Stop it and close the chat?')) return
     if (id === job) {
-      const next = (chats[at + 1] ?? chats[at - 1])?.id ?? await claude.current.create()
+      const next = (chats[at + 1] ?? chats[at - 1])?.id ?? await claude.create()
       // First, as the address of a closed chat resumes it
       await navigation.navigate(`/${next}`, { history: 'replace' }).finished
     }
-    claude.current.close(id)
+    claude.close(id)
   }
   // All chats are in the same folder
   const session = (active ?? chats[0])?.transcript.session ?? {}
@@ -61,7 +75,7 @@ function App() {
       ${unknown && missing === job && html`<div class="missing">There is no chat ${job}</div>`}
       ${chats.map((chat) => html`
         <${Chat} key=${chat.id} id=${chat.id} transcript=${chat.transcript} active=${chat === active}
-          subagent=${chat === active ? subagent : undefined} claude=${claude} open=${chats.length} onNew=${create} />`)}
+          subagent=${chat === active ? subagent : undefined} open=${chats.length} onNew=${create} />`)}
     </main>
   `
 }
@@ -113,24 +127,30 @@ function Agents({ chat, agents, selected }) {
 }
 
 /** `subagent` is the one whose conversation is shown. */
-function Chat({ id, transcript, active, subagent, claude, open, onNew }) {
+function Chat({ id, transcript, active, subagent, open, onNew }) {
+  const router = useRouter()
+  const models = router.href({ popover: 'model' })
   const [expand, setExpand] = useState(false)
   const { session, rows, agents, queued, working, startedAt, seconds, context } = transcript
 
-  const interrupt = () => claude.current.interrupt(id)
+  const interrupt = () => claude.interrupt(id)
   const prompts = useMemo(
     () => rows.filter((row) => row.kind === 'prompt' && !row.parent).map((row) => row.text),
     [rows],
   )
   const empty = !rows.length && !queued.length
   const send = (text) => {
+    if (text.trim() === '/model') {
+      navigation.navigate(models)
+      return
+    }
     if (text.trim() === '/resume') {
       // An empty chat already shows the list
       if (!empty) onNew()
       return
     }
     if (subagent) navigation.navigate(`/${id}`)
-    claude.current.send(id, text)
+    claude.send(id, text)
   }
   const percent = session.window && context && ` (${Math.round((context / session.window) * 100)}%)`
   return html`
@@ -142,7 +162,7 @@ function Chat({ id, transcript, active, subagent, claude, open, onNew }) {
         ${[{}, ...agents].map(({ id: of, task }) => html`
           <${Log} key=${of ?? 'main'} all=${rows} of=${of} shown=${task === subagent} queued=${of ? NONE : queued}
             cwd=${session.cwd} expand=${expand}>
-            ${!of && empty && html`<${Resume} chat=${id} claude=${claude} open=${open} />`}
+            ${!of && empty && html`<${Resume} chat=${id} open=${open} />`}
           <//>`)}
       </div>
       ${working && html`<${Working} startedAt=${startedAt} tokens=${outputTokens(transcript)} onInterrupt=${interrupt} />`}
@@ -154,7 +174,7 @@ function Chat({ id, transcript, active, subagent, claude, open, onNew }) {
           <label><input type="checkbox" checked=${expand} onChange=${(event) => setExpand(event.target.checked)} /> expand</label>
         </span>
         <b>MOCK</b>
-        <span>${session.model}</span>
+        <a href=${models} title="Change the model">${session.model}</a>
         <span>${!working && seconds !== undefined && duration(seconds)} ${context && thousands(context)}${percent}</span>
       </footer>
     </section>
@@ -207,11 +227,11 @@ function Log({ all, of, shown, queued, cwd, expand, children }) {
 }
 
 /** The older conversations of this folder. One that is chosen takes the place of the empty chat. */
-function Resume({ chat, claude, open }) {
+function Resume({ chat, open }) {
   const [past, setPast] = useState([])
   const [all, setAll] = useState(false)
   useEffect(() => {
-    claude.current.past().then(setPast)
+    claude.past().then(setPast)
     // A chat that is opened leaves the list, and one that is closed joins it
   }, [open])
   if (!past.length) return null
@@ -220,25 +240,77 @@ function Resume({ chat, claude, open }) {
     // Those open it in another browser tab
     if (event.ctrlKey || event.metaKey || event.shiftKey) return
     event.preventDefault()
-    await claude.current.resume(id, chat)
+    await claude.resume(id, chat)
     navigation.navigate(`/${id}`, { history: 'replace' })
-  }
-  const onKeyDown = (event) => {
-    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-    event.preventDefault()
-    const { previousElementSibling: before, nextElementSibling: after } = event.target
-    if (event.key === 'ArrowDown') after?.focus()
-    else if (before) before.focus()
-    else event.target.closest('section').querySelector('textarea').focus()
   }
   return html`
     <b class="past">Resume</b>
-    <div class="resume" onKeyDown=${onKeyDown}>
+    <div class="resume" onKeyDown=${moveFocus}>
       ${past.slice(0, all ? undefined : PAST_SHOWN).map(({ id, time, title, branch, context }) => html`
         <a key=${id} href=${`/${id}`} title=${`${title}\n${new Date(time).toLocaleString()}`} onClick=${(event) => onClick(event, id)}>
           <span>${age((Date.now() - time) / 1000)}</span><span>${title}</span><span>${branch}</span><span>${thousands(context)}</span>
         </a>`)}
       ${!all && past.length > PAST_SHOWN && html`<button onClick=${() => setAll(true)}>… ${past.length - PAST_SHOWN} more</button>`}
+    </div>
+  `
+}
+
+/** Moves between the rows of a list with Up and Down, and from the first one to the prompt. */
+function moveFocus(event) {
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+  event.preventDefault()
+  const { previousElementSibling: before, nextElementSibling: after } = event.target
+  if (event.key === 'ArrowDown') after?.focus()
+  else if (before) before.focus()
+  else focusPrompt()
+}
+
+function focusPrompt() {
+  document.querySelector('section.active textarea')?.focus()
+}
+
+/** The popover that changes the model of the chat. */
+function Models() {
+  const router = useRouter()
+  const { job } = router.params
+  const { models, model: current } = useChats().find((chat) => chat.id === job)?.transcript.session ?? { models: [] }
+  // The default is one of the others
+  const known = models.filter(({ value }) => value !== 'default')
+  const recent = known.filter(({ overflow }) => !overflow)
+  const [all, setAll] = useState(false)
+  const shown = all || !recent.some((model) => model.resolvedModel === current) ? known : recent
+  const list = useRef()
+
+  useEffect(() => {
+    const row = all ? list.current.children[recent.length] : list.current.querySelector('.current')
+    row?.focus()
+  }, [all, models])
+  useEffect(() => {
+    // Before the chat, where Escape interrupts
+    const onKey = (event) => {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      router.closeOutlet('popover')
+    }
+    addEventListener('keydown', onKey, { capture: true })
+    return () => {
+      removeEventListener('keydown', onKey, { capture: true })
+      focusPrompt()
+    }
+  }, [])
+
+  const choose = (value) => {
+    claude.setModel(job, value)
+    router.closeOutlet('popover')
+  }
+  return html`
+    <div class="menu" ref=${list} onKeyDown=${moveFocus}>
+      ${shown.map(({ value, resolvedModel, displayName, description }) => html`
+        <button key=${value} class=${resolvedModel === current ? 'current' : ''} onClick=${() => choose(value)}>
+          <span>${displayName}</span><span>${description}</span>${resolvedModel === current && html`<span>current</span>`}
+        </button>`)}
+      ${shown.length < known.length && html`
+        <button onClick=${() => setAll(true)}><span>… ${known.length - shown.length} older</span></button>`}
     </div>
   `
 }
@@ -380,6 +452,7 @@ function Prompt({ prompts, commands, working, active, onSend, onInterrupt }) {
   const box = useRef()
   const caret = useRef()
   const list = useRef()
+  const popovers = useRef()
 
   const typed = /^\/(\S*)$/.exec(text)?.[1]
   const menu = typed === undefined || closed ? [] : commands.filter(({ name }) => name.startsWith(typed))
@@ -391,6 +464,9 @@ function Prompt({ prompts, commands, working, active, onSend, onInterrupt }) {
     if (caret.current !== undefined) box.current.setSelectionRange(caret.current, caret.current)
     caret.current = undefined
   }, [text, height])
+  useLayoutEffect(() => {
+    if (active) popovers.current.append(popover)
+  }, [active])
   useEffect(() => {
     if (active) box.current.focus()
   }, [active])
@@ -484,6 +560,7 @@ function Prompt({ prompts, commands, working, active, onSend, onInterrupt }) {
             <span>/${name}</span><span>${description}</span>
           </button>`)}
       </div>`}
+    <div ref=${popovers} />
     <div class="box">
       <span>></span>
       <textarea ref=${box} rows="1" aria-label="Prompt" spellcheck=${false} value=${text}
@@ -513,4 +590,5 @@ function thousands(count) {
 const router = new PreactRouter({ root: document.body })
 // The same component for all, so that it keeps its state
 for (const path of ['/:job', '/:job/:subagent', '/*']) router.path(path, ({ mount }) => mount(App))
+router.outlet('popover', { root: popover, default: true }).path('/model', ({ mount }) => mount(Models))
 router.bootstrap()

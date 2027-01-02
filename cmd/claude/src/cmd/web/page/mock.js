@@ -3,10 +3,23 @@
 
 const CWD = '/work/binutils'
 const MODEL = 'claude-opus-5-6'
+const model = (value, resolvedModel, displayName, description, overflow) => (
+  { value, resolvedModel, displayName, description, overflow })
+const MODELS = [
+  model('default', MODEL, 'Default (recommended)', 'Opus 5.6 · For complex work and everyday tasks'),
+  model('opus', MODEL, 'Opus 5.6', 'For complex work and everyday tasks'),
+  model('sonnet', 'claude-sonnet-5-6', 'Sonnet 5.6', 'Most efficient for simpler tasks'),
+  model('fable', 'claude-fable-5-2', 'Fable 5.2', 'For your toughest challenges'),
+  model('haiku', 'claude-haiku-5-5', 'Haiku 5.5', 'Fastest for quick answers'),
+  model('claude-opus-5-5', 'claude-opus-5-5', 'Opus 5.5', 'For complex work and everyday tasks', true),
+  model('claude-sonnet-5-5', 'claude-sonnet-5-5', 'Sonnet 5.5', 'Most efficient for simpler tasks', true),
+  model('claude-fable-5-1', 'claude-fable-5-1', 'Fable 5.1', 'For your toughest challenges', true),
+]
 const SESSION = {
   cwd: CWD,
   branch: 'main',
   model: MODEL,
+  models: MODELS,
   version: '2.1.358',
   window: 200000,
   commands: [
@@ -277,7 +290,11 @@ function startChat(chat, history, onMessages, replaces) {
     }
     turn?.abort()
   }
-  return { history, run, send, close, interrupt: () => turn?.abort() }
+  const setModel = (value) => {
+    const { resolvedModel } = MODELS.find((model) => model.value === value)
+    emit({ type: 'web', subtype: 'model', model: resolvedModel })
+  }
+  return { history, run, send, close, setModel, interrupt: () => turn?.abort() }
 }
 
 const crash = () => [
@@ -371,6 +388,7 @@ export function connect(onMessages) {
       older.unshift({ id: chat, branch: SESSION.branch, context: 40732, ...known, title, time: Date.now(), history })
     },
     send: (chat, text) => chats.get(chat).send(text),
+    setModel: (chat, value) => chats.get(chat).setModel(value),
     interrupt: (chat) => chats.get(chat).interrupt(),
   }
 }

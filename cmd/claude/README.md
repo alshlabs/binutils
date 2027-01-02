@@ -17,7 +17,9 @@ claude web
 
 Serves a web page for Claude Code and prints its address, `http://127.0.0.1:7000` or the next free port up to 7099. Only this machine can open it. Ctrl+C stops it.
 
-The tabs at the top switch between chats, and `+ new` starts another one, and `×` closes one and stops Claude in it, after asking if it is still working. A closed chat can be resumed. Chats go on working while another is shown. Once a chat has started subagents, a second row of tabs lists them, and shows the conversation of each. An empty chat lists the older conversations of the folder: choose one to resume it, also with Down and Enter. `/resume` opens that list from any chat.
+The tabs at the top switch between chats, and `+ new` starts another one, and `×` closes one and stops Claude in it, after asking if it is still working. A closed chat can be resumed. Chats go on working while another is shown. Once a chat has started subagents, a second row of tabs lists them, and shows the conversation of each. The model's name at the bottom, or `/model`, changes the model of the chat.
+
+An empty chat lists the older conversations of the folder: choose one to resume it, also with Down and Enter. `/resume` opens that list from any chat.
 
 Every conversation has its own address: `/<chat>`, or `/<chat>/<subagent>`.
 

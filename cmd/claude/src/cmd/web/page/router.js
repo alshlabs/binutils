@@ -204,6 +204,11 @@ export class PreactRouter {
     return { path: (path, handler) => outlet.path(path, mountPoint.handle(handler)) }
   }
 
+  /** The params of the page, also for the components in an outlet. */
+  get params() {
+    return this.#page.provided().get(ROUTER_PARAMS)
+  }
+
   /** The current URL with some outlets changed; `null` closes one. */
   href(outlets) {
     return this.#router.href(outlets)

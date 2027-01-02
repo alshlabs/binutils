@@ -65,11 +65,14 @@ details[open] .preview { display: none; }
 .menu { flex: none; max-height: 40vh; overflow: auto; border-bottom: 1px solid; }
 .menu button { display: flex; gap: 2ch; width: 100%; padding: 0 8px; white-space: nowrap; text-decoration: none; }
 .menu button > :first-child { flex: none; width: 18ch; }
-.menu button > :last-child { overflow: hidden; text-overflow: ellipsis; }
-.menu .selected { background: Highlight; color: HighlightText; }
+.menu button > * { overflow: hidden; text-overflow: ellipsis; }
+.menu button > :nth-child(2) { flex: 1; }
+.menu button { outline: 0; }
+.menu .selected, .menu button:focus { background: Highlight; color: HighlightText; }
 .box { flex: none; display: flex; gap: 1ch; padding: 4px 8px; }
 .box textarea { flex: 1; min-width: 0; resize: none; outline: 0; max-height: 50vh; }
 footer { flex: none; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 2ch; padding: 3px 8px; background: light-dark(#fe9, #540); }
+footer a { color: inherit; }
 footer input { margin: 0; vertical-align: middle; }
 
 @media (max-width: 600px) {

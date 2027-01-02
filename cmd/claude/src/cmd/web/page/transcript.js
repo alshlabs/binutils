@@ -82,6 +82,7 @@ function add(next, time, message) {
 
 function addWeb(next, time, message) {
   if (message.subtype === 'started') next.session = message.session
+  if (message.subtype === 'model') next.session = { ...next.session, model: message.model }
   if (message.subtype === 'queued') next.queued = message.prompts
   if (message.subtype === 'exited') {
     endTurn(next, time)
