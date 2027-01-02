@@ -84,6 +84,7 @@ uuid = { version = "1.30.0", features = ["v4"] }
 walkdir = "3.1.1"
 
 platform-exec = { path = "platform/exec" }
+platform-http = { path = "platform/http" }
 platform-nodejs = { path = "platform/nodejs" }
 platform-npm = { path = "platform/npm" }
 platform-prompt = { path = "platform/prompt" }

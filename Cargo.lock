@@ -1963,6 +1963,7 @@ dependencies = [
  "dunce",
  "jiff",
  "platform-exec",
+ "platform-http",
  "platform-prompt",
  "platform-rpc",
  "platform-subagent-mcp",
@@ -1989,6 +1990,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ctrlc",
+]
+
+[[package]]
+name = "platform-http"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
 ]
 
 [[package]]

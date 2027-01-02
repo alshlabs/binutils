@@ -18,6 +18,7 @@ clap.workspace = true
 dunce.workspace = true
 jiff.workspace = true
 platform-exec.workspace = true
+platform-http.workspace = true
 platform-prompt.workspace = true
 platform-rpc.workspace = true
 platform-subagent-mcp.workspace = true
