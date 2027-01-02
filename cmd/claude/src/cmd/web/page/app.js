@@ -3,7 +3,7 @@ import {
 } from '/vendor/htm-preact.js'
 import { claude, connect } from '/claude.js'
 import { imageUrl, readFile, tooLarge } from '/files.js'
-import { addText, EMPTY_LOG, shownEntries } from '/log.js'
+import { addText, EMPTY_LOG, lastUsage, shownEntries } from '/log.js'
 import { PreactRouter, useRouter, useRouteParams } from '/router.js'
 import { addToChats, outputTokens } from '/transcript.js'
 
@@ -261,6 +261,8 @@ function Chat({ id, transcript, active, subagent, onNew, onClear }) {
     if (task === subagent) await navigation.navigate(`/${id}`, { history: 'replace' }).finished
     claude.closeSubagent(id, task, running && !calls)
   }
+  // The log of the session of Pi that is shown
+  const [piEntries, setPiEntries] = useState(NONE)
   const interrupt = () => claude.interrupt(id)
   const prompts = useMemo(
     () => rows.filter((row) => row.kind === 'prompt' && !row.parent && row.text).map((row) => row.text),
@@ -315,7 +317,7 @@ function Chat({ id, transcript, active, subagent, onNew, onClear }) {
           ${empty && html`<${Resume} chat=${id} active=${active} />`}
         <//>
         ${agents.map((agent) => (agent.calls
-          ? html`<${PiConversation} key=${agent.id} agent=${agent} shown=${agent.task === subagent} cwd=${session.cwd} expand=${expand} />`
+          ? html`<${PiConversation} key=${agent.id} agent=${agent} shown=${agent.task === subagent} cwd=${session.cwd} expand=${expand} onEntries=${setPiEntries} />`
           : html`<${Conversation} key=${agent.id} all=${rows} of=${agent.id} shown=${agent.task === subagent} queued=${NONE}
               cwd=${session.cwd} expand=${expand} />`))}
       </div>
@@ -325,8 +327,11 @@ function Chat({ id, transcript, active, subagent, onNew, onClear }) {
       <footer>
         <input type="checkbox" title="Expand" aria-label="Expand" checked=${expand} onChange=${(event) => setExpand(event.target.checked)} />
         <span class="folder" title=${session.cwd}>${folderName(session.cwd)} <b>${session.branch}</b></span>
-        <a href=${models} title="Change the model">${session.model}</a>
-        <span><span class="note">${working ? html`<${Timer} startedAt=${startedAt} />` : seconds !== undefined && duration(seconds)}</span> ${context && thousands(context)}${percent}</span>
+        ${onSubagent && shownAgent.calls && html`<${shownAgent.status === 'running' ? LivePiUsage : PiUsage} entries=${piEntries} />`}
+        ${onSubagent && !shownAgent.calls && html`<${AgentUsage} agent=${shownAgent} session=${session} />`}
+        ${!onSubagent && html`
+            <a href=${models} title="Change the model">${session.model}</a>
+            <span><span class="note">${working ? html`<${Timer} startedAt=${startedAt} />` : seconds !== undefined && duration(seconds)}</span> ${context && thousands(context)}${percent}</span>`}
       </footer>
     </section>
   `
@@ -347,7 +352,7 @@ function Conversation({ all, of, ...props }) {
 const POLL_MS = 1000
 
 /** A session of Pi, which writes what it does to a log. */
-function PiConversation({ agent: { id, session, status, calls }, shown, cwd, expand }) {
+function PiConversation({ agent: { id, session, status, calls }, shown, cwd, expand, onEntries }) {
   const [log, setLog] = useState(EMPTY_LOG)
   const [error, setError] = useState()
   const position = useRef({ bytes: 0, decoder: new TextDecoder() })
@@ -393,8 +398,11 @@ function PiConversation({ agent: { id, session, status, calls }, shown, cwd, exp
     }
   }, [shown, session, running])
 
+  const entries = useMemo(() => shownEntries(log), [log])
+  useLayoutEffect(() => {
+    if (shown) onEntries(entries)
+  }, [shown, entries])
   const rows = useMemo(() => {
-    const entries = shownEntries(log)
     if (entries.length) return entries.flatMap((entry, key) => piRow(entry, key, calls) ?? [])
     const text = error ?? (running ? 'Waiting for the log of Pi. An older pi only shows it at the end.' : 'There is no log')
     const time = calls.at(-1).time
@@ -402,7 +410,7 @@ function PiConversation({ agent: { id, session, status, calls }, shown, cwd, exp
       ...calls.map(({ time, prompt }, key) => ({ key, time, kind: 'prompt', text: prompt })),
       { key: 'missing', time, kind: 'note', text },
     ]
-  }, [log, calls, error, running])
+  }, [entries, calls, error, running])
   return html`<${Log} rows=${rows} shown=${shown} queued=${NONE} cwd=${cwd} expand=${expand} />`
 }
 
@@ -746,6 +754,30 @@ function useTick() {
 function Timer({ startedAt }) {
   useTick()
   return duration(Math.max(Math.floor((Date.now() - startedAt) / 1000), 0))
+}
+
+/** What a subagent of Claude used. The limit of its context is only known if it has the model of the chat. */
+function AgentUsage({ agent: { model, time, ended, status, context }, session }) {
+  const percent = model === session.model && session.window && context && ` (${Math.round((context / session.window) * 100)}%)`
+  return html`
+    <span>${model}</span>
+    <span><span class="note">${status === 'running' ? html`<${Timer} startedAt=${time} />` : ended && duration(Math.round((ended - time) / 1000))}</span> ${context && thousands(context)}${percent}</span>
+  `
+}
+
+/** What a session of Pi used, as on the page of `pi --mode mcp --watch`. */
+function PiUsage({ entries, now }) {
+  const settings = entries.findLast(({ kind, text }) => kind === 'info' && text.startsWith('model='))
+  const { time, speed, context, percent } = lastUsage(entries, now)
+  return html`
+    <span>${/^model=(\S+)/.exec(settings?.text)?.[1]}</span>
+    <span><span class="note">${time}</span> ${speed !== undefined && `${speed} tok/s`} ${context && thousands(context)}${percent}</span>
+  `
+}
+
+function LivePiUsage({ entries }) {
+  useTick()
+  return html`<${PiUsage} entries=${entries} now=${Date.now()} />`
 }
 
 function Working({ tokens, onInterrupt }) {
