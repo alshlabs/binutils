@@ -154,13 +154,20 @@ function long() {
   return messages
 }
 
-/** One chat, which starts with the messages of `past`, the last of them at `end`. */
-function startChat(chat, past, onMessages, replaces, end = Date.now()) {
+/** Gives messages a time, 3 seconds apart, the last of them at `end`. */
+const timed = (messages, end = Date.now()) => messages.map((message, at) => (
+  { time: end - (messages.length - at) * 3000, message }))
+
+/** One chat, which starts with the messages of `history`, and adds its new ones to it. */
+function startChat(chat, history, onMessages, replaces) {
+  let closed = false
   const waiting = []
   let turn
   const emit = (...messages) => {
     const time = Date.now()
-    onMessages(messages.map((message) => ({ chat, time, message })))
+    const added = messages.map((message) => ({ time, message }))
+    history.push(...added)
+    if (!closed) onMessages(added.map((entry) => ({ chat, ...entry })))
   }
   const sleep = (ms, signal) => new Promise((resolve, reject) => {
     signal.throwIfAborted()
@@ -260,12 +267,17 @@ function startChat(chat, past, onMessages, replaces, end = Date.now()) {
     }
   }
 
-  const from = end - past.length * 3000
-  onMessages([
-    { chat, time: from, message: started(replaces) },
-    ...past.map((message, at) => ({ chat, time: from + at * 3000, message })),
-  ])
-  return { run, send, interrupt: () => turn?.abort() }
+  onMessages([{ time: Date.now(), message: started(replaces) }, ...history].map((entry) => ({ chat, ...entry })))
+  const close = () => {
+    onMessages([{ chat, time: Date.now(), message: { type: 'web', subtype: 'closed' } }])
+    closed = true
+    if (waiting.length) {
+      waiting.length = 0
+      emit(queued([]))
+    }
+    turn?.abort()
+  }
+  return { history, run, send, close, interrupt: () => turn?.abort() }
 }
 
 const crash = () => [
@@ -300,9 +312,14 @@ const PAST = [
 /** Calls `onMessages` with lists of `{ chat, time, message }`, now and whenever there are new ones. */
 export function connect(onMessages) {
   const chats = new Map()
-  const create = (past = []) => {
-    const chat = `job_${chats.size + 1}`
-    chats.set(chat, startChat(chat, past, onMessages))
+  let created = 0
+  let older = PAST.map((conversation) => ({
+    ...conversation,
+    history: timed([prompt(conversation.title), ...read('README.md', 30), say('This is an older conversation. Your next prompt continues it.'), result()], conversation.time),
+  }))
+  const create = (messages = []) => {
+    const chat = `job_${++created}`
+    chats.set(chat, startChat(chat, timed(messages), onMessages))
     return chat
   }
 
@@ -332,17 +349,26 @@ export function connect(onMessages) {
   }
   return {
     create: async () => create(),
-    past: async () => PAST.filter(({ id }) => !chats.has(id)),
+    past: async () => older.filter(({ id }) => !chats.has(id)),
     /** Opens an older conversation, in the place of the chat `replaces`. Returns whether it exists. */
     resume: async (chat, replaces) => {
-      const conversation = PAST.find(({ id }) => id === chat)
+      const conversation = older.find(({ id }) => id === chat)
       if (conversation && !chats.has(chat)) {
-        const { title, time } = conversation
-        const messages = [prompt(title), ...read('README.md', 30), say('This is an older conversation. Your next prompt continues it.'), result()]
         chats.delete(replaces)
-        chats.set(chat, startChat(chat, messages, onMessages, replaces, time))
+        chats.set(chat, startChat(chat, conversation.history, onMessages, replaces))
       }
       return Boolean(conversation)
+    },
+    /** Stops a chat. It can be resumed, unless it is empty. */
+    close: (chat) => {
+      const { history, close } = chats.get(chat)
+      chats.delete(chat)
+      close()
+      const title = history.find(({ message }) => message.type === 'user')?.message.message.content
+      if (!title) return
+      const known = older.find(({ id }) => id === chat)
+      older = older.filter((conversation) => conversation !== known)
+      older.unshift({ id: chat, branch: SESSION.branch, context: 40732, ...known, title, time: Date.now(), history })
     },
     send: (chat, text) => chats.get(chat).send(text),
     interrupt: (chat) => chats.get(chat).interrupt(),

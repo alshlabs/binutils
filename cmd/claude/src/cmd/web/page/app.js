@@ -31,6 +31,15 @@ function App() {
     if (unknown) claude.current.resume(job).then((found) => !found && setMissing(job))
   }, [job, unknown])
   const create = async () => navigation.navigate(`/${await claude.current.create()}`)
+  const close = async (id) => {
+    if (id === job) {
+      const at = chats.findIndex((chat) => chat.id === id)
+      const next = (chats[at + 1] ?? chats[at - 1])?.id ?? await claude.current.create()
+      // First, as the address of a closed chat resumes it
+      await navigation.navigate(`/${next}`, { history: 'replace' }).finished
+    }
+    claude.current.close(id)
+  }
   // All chats are in the same folder
   const session = (active ?? chats[0])?.transcript.session ?? {}
   const folder = session.cwd?.split(/[\\/]/).findLast(Boolean) ?? 'claude web'
@@ -44,12 +53,12 @@ function App() {
     <header>
       <b>claude web</b><span title=${session.cwd}>${session.cwd}</span><span>${session.branch}</span><span>${session.version}</span>
     </header>
-    <${Tabs} chats=${chats} selected=${job} onNew=${create} />
+    <${Tabs} chats=${chats} selected=${job} onNew=${create} onClose=${close} />
     <main>
       ${unknown && missing === job && html`<div class="missing">There is no chat ${job}</div>`}
       ${chats.map((chat) => html`
         <${Chat} key=${chat.id} id=${chat.id} transcript=${chat.transcript} active=${chat === active}
-          subagent=${chat === active ? subagent : undefined} claude=${claude} onNew=${create} />`)}
+          subagent=${chat === active ? subagent : undefined} claude=${claude} open=${chats.length} onNew=${create} />`)}
     </main>
   `
 }
@@ -63,7 +72,7 @@ function useSelectedInView(selected) {
   return view
 }
 
-function Tabs({ chats, selected, onNew }) {
+function Tabs({ chats, selected, onNew, onClose }) {
   const view = useSelectedInView(selected)
   return html`
     <nav class="chats">
@@ -71,8 +80,10 @@ function Tabs({ chats, selected, onNew }) {
         ${chats.map(({ id, transcript: { rows, working } }) => {
           const title = rows.find((row) => row.kind === 'prompt' && !row.parent)?.text ?? 'new chat'
           return html`
-            <a key=${id} class=${id === selected ? 'selected' : ''} aria-current=${id === selected}
-              title=${title} href=${`/${id}`}>${working && '✻ '}${title}</a>`
+            <div key=${id} class=${`tab ${id === selected ? 'selected' : ''}`}>
+              <a aria-current=${id === selected} title=${title} href=${`/${id}`}>${working && '✻ '}${title}</a>
+              <button title="Close this chat and stop Claude in it" aria-label="Close" onClick=${() => onClose(id)}>×</button>
+            </div>`
         })}
       </div>
       <button onClick=${onNew}>+ new</button>
@@ -99,7 +110,7 @@ function Agents({ chat, agents, selected }) {
 }
 
 /** `subagent` is the one whose conversation is shown. */
-function Chat({ id, transcript, active, subagent, claude, onNew }) {
+function Chat({ id, transcript, active, subagent, claude, open, onNew }) {
   const [expand, setExpand] = useState(false)
   const { session, rows, agents, queued, working, startedAt, seconds, context } = transcript
 
@@ -128,7 +139,7 @@ function Chat({ id, transcript, active, subagent, claude, onNew }) {
         ${[{}, ...agents].map(({ id: of, task }) => html`
           <${Log} key=${of ?? 'main'} all=${rows} of=${of} shown=${task === subagent} queued=${of ? NONE : queued}
             cwd=${session.cwd} expand=${expand}>
-            ${!of && empty && html`<${Resume} chat=${id} claude=${claude} />`}
+            ${!of && empty && html`<${Resume} chat=${id} claude=${claude} open=${open} />`}
           <//>`)}
       </div>
       ${working && html`<${Working} startedAt=${startedAt} tokens=${outputTokens(transcript)} onInterrupt=${interrupt} />`}
@@ -193,12 +204,13 @@ function Log({ all, of, shown, queued, cwd, expand, children }) {
 }
 
 /** The older conversations of this folder. One that is chosen takes the place of the empty chat. */
-function Resume({ chat, claude }) {
+function Resume({ chat, claude, open }) {
   const [past, setPast] = useState([])
   const [all, setAll] = useState(false)
   useEffect(() => {
     claude.current.past().then(setPast)
-  }, [])
+    // A chat that is opened leaves the list, and one that is closed joins it
+  }, [open])
   if (!past.length) return null
 
   const onClick = async (event, id) => {

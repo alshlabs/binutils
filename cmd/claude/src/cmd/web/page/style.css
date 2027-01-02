@@ -12,6 +12,9 @@ nav a, nav button { flex: 0 1 auto; min-width: 12ch; max-width: 30ch; padding: 1
 nav > button { flex: none; min-width: 0; margin-left: -1px; border-left: 1px solid; }
 .chats .selected { background: #fb0; color: #000; }
 .agents .selected { background: #39f; color: #000; }
+.tab { flex: 0 1 auto; display: flex; min-width: 15ch; max-width: 32ch; border-right: 1px solid; }
+.tab a { flex: 1 1 auto; min-width: 0; max-width: none; padding-right: 0; border: 0; }
+.tab button { flex: none; min-width: 0; border: 0; }
 .agents a { min-width: 0; max-width: min(60ch, 80vw); flex: none; }
 main { flex: 1; min-height: 0; position: relative; }
 section { position: absolute; inset: 0; display: flex; flex-direction: column; visibility: hidden; }
