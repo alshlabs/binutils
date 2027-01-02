@@ -47,8 +47,12 @@ pub struct Chats {
   changed: Condvar,
 }
 
+/// What the order of the chats is logged for, in the place of a chat.
+const ORDER: &str = "";
+
 #[derive(Default)]
 struct State {
+  /// In the order of their tabs.
   chats: Vec<Chat>,
   /// Removed messages leave a gap, as the browsers count them.
   log: Vec<Option<Entry>>,
@@ -208,6 +212,7 @@ impl Chats {
     if state.chats.iter().any(|chat| chat.id == id) {
       return Ok(());
     }
+    let place = replaces.and_then(|id| state.chats.iter().position(|chat| chat.id == id));
     let old = replaces.and_then(|id| state.remove(id));
     let started = json!({
       "type": "web",
@@ -232,12 +237,34 @@ impl Chats {
       parts: Vec::new(),
     };
     self.start(&mut state, &mut chat)?;
-    state.chats.push(chat);
+    let place = place.unwrap_or(state.chats.len());
+    state.chats.insert(place, chat);
+    state.push_order()?;
     drop(state);
     self.changed.notify_all();
     if let Some(process) = old.and_then(|chat| chat.process) {
       process.stop();
     }
+    Ok(())
+  }
+
+  /// Moves the tab of a chat to before that of another one, or to the end.
+  pub fn reorder(
+    &self,
+    id: &str,
+    before: Option<&str>,
+  ) -> anyhow::Result<()> {
+    let mut state = self.lock()?;
+    let position = |state: &State, id: &str| state.chats.iter().position(|chat| chat.id == id);
+    let from = position(&state, id).context("this chat is closed")?;
+    let chat = state.chats.remove(from);
+    // The other one can have been closed in another browser window
+    let to = before.and_then(|before| position(&state, before));
+    let to = to.unwrap_or(state.chats.len());
+    state.chats.insert(to, chat);
+    state.push_order()?;
+    drop(state);
+    self.changed.notify_all();
     Ok(())
   }
 
@@ -635,6 +662,18 @@ impl State {
     Ok(())
   }
 
+  /// Logs the order of the chats in the place of the older one.
+  fn push_order(&mut self) -> anyhow::Result<()> {
+    for entry in &mut self.log {
+      if entry.as_ref().is_some_and(|entry| entry.chat == ORDER) {
+        *entry = None;
+      }
+    }
+    let ids: Vec<&str> = self.chats.iter().map(|chat| chat.id.as_str()).collect();
+    let order = json!({"type": "web", "subtype": "order", "chats": ids});
+    self.push(ORDER, now(), &order)
+  }
+
   fn chat(
     &mut self,
     id: &str,
@@ -998,6 +1037,35 @@ done
         "{second}"
       );
       Ok(())
+    }
+
+    #[test]
+    fn keeps_the_order_of_the_tabs() -> anyhow::Result<()> {
+      let dir = tempfile::tempdir()?;
+      let chats = chats(dir.path())?;
+      let order = || -> anyhow::Result<Vec<String>> {
+        let log: Value = serde_json::from_str(&format!("[{}]", chats.messages_from(&mut 0)?))?;
+        let entries = log.as_array().context("no list")?;
+        let mut orders = entries
+          .iter()
+          .filter(|entry| entry["message"]["subtype"] == "order");
+        let last = orders.next().context("no order")?;
+        assert!(orders.next().is_none(), "{log}");
+        Ok(serde_json::from_value(last["message"]["chats"].clone())?)
+      };
+      let a = chats.create(None)?;
+      let b = chats.create(None)?;
+      let c = chats.create(None)?;
+      chats.reorder(&c, Some(&a))?;
+      assert_eq!(order()?, [c.as_str(), a.as_str(), b.as_str()]);
+      let d = chats.create(Some(&a))?;
+      assert_eq!(order()?, [c.as_str(), d.as_str(), b.as_str()]);
+      chats.reorder(&c, None)?;
+      assert_eq!(order()?, [d.as_str(), b.as_str(), c.as_str()]);
+      chats.reorder(&d, Some(&a))?;
+      assert_eq!(order()?, [b.as_str(), c.as_str(), d.as_str()]);
+      assert!(chats.reorder(&a, None).is_err());
+      chats.stop()
     }
 
     #[test]

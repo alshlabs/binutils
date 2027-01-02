@@ -26,11 +26,14 @@ const EMPTY_TRANSCRIPT = {
 /**
  * Adds `[{ chat, time, message }]` to `[{ id, transcript }]`, each to its own chat or a new one.
  * `started` can name a chat that the new one takes the place of, which is kept as `replaces`.
- * `closed` is the last message of a chat.
+ * `closed` is the last message of a chat. `order` has the ids of the chats, and belongs to none.
  */
 export function addToChats(chats, messages) {
   const next = [...chats]
-  for (const [id, added] of Map.groupBy(messages, ({ chat }) => chat)) {
+  const byChat = Map.groupBy(messages, ({ chat }) => chat)
+  const order = byChat.get('')?.at(-1).message.chats
+  byChat.delete('')
+  for (const [id, added] of byChat) {
     const own = next.findIndex((chat) => chat.id === id)
     if (added.at(-1).message.subtype === 'closed') {
       if (own !== -1) next.splice(own, 1)
@@ -40,6 +43,11 @@ export function addToChats(chats, messages) {
     const at = own === -1 ? next.findIndex((chat) => chat.id === replaces) : own
     const transcript = addMessages(next[own]?.transcript ?? EMPTY_TRANSCRIPT, added)
     next.splice(at === -1 ? next.length : at, 1, { id, replaces, transcript })
+  }
+  if (order) {
+    const place = new Map(order.map((id, at) => [id, at]))
+    // One that isn't in the order is newer
+    next.sort((a, b) => (place.get(a.id) ?? order.length) - (place.get(b.id) ?? order.length))
   }
   return next
 }

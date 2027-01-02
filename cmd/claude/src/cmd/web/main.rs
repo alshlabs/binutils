@@ -164,6 +164,7 @@ fn post(
       let chat = chats.fork(field("chat")?, body["before"].as_str())?;
       return Ok(Response::ok(JSON, json!({"chat": chat}).to_string()));
     }
+    "/api/reorder" => chats.reorder(field("chat")?, body["before"].as_str())?,
     "/api/close" => chats.close(field("chat")?)?,
     "/api/close-subagent" => {
       chats.close_subagent(field("chat")?, field("task")?, body["stop"] == true)?;

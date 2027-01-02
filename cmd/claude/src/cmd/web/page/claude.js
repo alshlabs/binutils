@@ -14,6 +14,8 @@ export const claude = {
     const response = await post('fork', { chat, before })
     return response.ok ? (await response.json()).chat : undefined
   },
+  /** Moves the tab of a chat to before that of another one, or to the end. */
+  reorder: (chat, before) => post('reorder', { chat, before }),
   /** Stops a chat. It can be resumed, unless it is empty. */
   close: (chat) => post('close', { chat }),
   /** Hides the tab of a subagent, and stops it if `stop` is set. */

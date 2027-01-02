@@ -108,11 +108,16 @@ function App() {
     ${!connected && html`<div class="lost">There is no connection to claude web. Is it still running?</div>`}
     <main>
       ${unknown && missing === job && html`<div class="missing">There is no chat ${job}</div>`}
-      ${chats.map((chat) => html`
+      ${inFixedOrder(chats).map((chat) => html`
         <${Chat} key=${chat.id} id=${chat.id} transcript=${chat.transcript} active=${chat === active}
           subagent=${chat === active ? subagent : undefined} onNew=${create} onClear=${clear} />`)}
     </main>
   `
+}
+
+/** So that dragging a tab doesn't move its chat in the page, which would lose its scroll position. */
+function inFixedOrder(chats) {
+  return chats.toSorted((a, b) => (a.id < b.id ? -1 : 1))
 }
 
 /** Keeps the selected tab in view. */
@@ -126,15 +131,46 @@ function useSelectedInView(selected) {
 
 function Tabs({ chats, selected, onNew, onClose }) {
   const view = useSelectedInView(selected)
+  // The tab that is dragged, and the one it would be put before, which is none at the end
+  const [drag, setDrag] = useState()
+  const onDragOver = (event) => {
+    if (!drag) return
+    event.preventDefault()
+    const at = [...view.current.children].findIndex((tab) => {
+      const { left, width } = tab.getBoundingClientRect()
+      return event.clientX < left + width / 2
+    })
+    const before = chats[at]?.id
+    if (!drag.over || before !== drag.before) setDrag({ ...drag, over: true, before })
+  }
+  const onDrop = (event) => {
+    if (!drag) return
+    event.preventDefault()
+    const next = chats[chats.findIndex(({ id }) => id === drag.id) + 1]?.id
+    if (drag.before !== drag.id && drag.before !== next) claude.reorder(drag.id, drag.before)
+    setDrag()
+  }
+  const mark = (id) => {
+    if (!drag?.over) return ''
+    if (id === drag.before) return 'before'
+    return !drag.before && id === chats.at(-1).id ? 'after' : ''
+  }
   return html`
-    <nav class="chats">
+    <nav class="chats" onDragOver=${onDragOver} onDrop=${onDrop}>
       <div ref=${view}>
         ${chats.map(({ id, transcript: { session, rows, working } }) => {
           const first = rows.find((row) => row.kind === 'prompt' && !row.parent)
           const title = `${session.forked ? 'fork: ' : ''}${first ? first.text || ONLY_FILES : 'new chat'}`
           return html`
-            <div key=${id} class=${`tab ${id === selected ? 'selected' : ''}`}>
-              <a aria-current=${id === selected} title=${title} href=${`/${id}`}>${working && '✻ '}${title}</a>
+            <div key=${id} class=${`tab ${id === selected ? 'selected' : ''} ${mark(id)}`} draggable="true"
+              onDragStart=${({ dataTransfer }) => {
+                dataTransfer.effectAllowed = 'move'
+                // Not as text, which could be dropped into the prompt
+                dataTransfer.setData('application/x-claude-web-chat', id)
+                setDrag({ id })
+              }}
+              onDragEnd=${() => setDrag()}>
+              <a draggable="false" aria-current=${id === selected} title=${title} href=${`/${id}`}>${working && '✻ '}${title}</a>
               <button title="Close this chat and stop Claude in it" aria-label="Close" onClick=${() => onClose(id)}>×</button>
             </div>`
         })}

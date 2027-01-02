@@ -15,6 +15,8 @@ nav > button { flex: none; min-width: 0; margin-left: -1px; border-left: 1px sol
 .agents .selected { background: #39f; color: #000; }
 .tab { flex: 0 1 auto; display: flex; min-width: 15ch; max-width: 32ch; border-right: 1px solid; }
 .agents .tab a, .tab a { flex: 1 1 auto; min-width: 0; max-width: none; padding-right: 0; border: 0; }
+.tab.before { box-shadow: inset 4px 0 CanvasText; }
+.tab.after { box-shadow: inset -4px 0 CanvasText; }
 .tab button { flex: none; min-width: 0; border: 0; }
 .agents a { flex-shrink: 0; min-width: 0; }
 .agents .tab { flex: none; min-width: 0; max-width: min(60ch, 80vw); }
