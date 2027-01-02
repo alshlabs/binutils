@@ -59,8 +59,8 @@ function add(next, time, message) {
       break
     case 'system':
       if (message.subtype === 'init') {
-        const { cwd, model, claude_code_version: version } = message
-        next.session = { ...next.session, cwd, model, version }
+        const { cwd, model } = message
+        next.session = { ...next.session, cwd, model }
       } else {
         addAgent(next, message)
       }

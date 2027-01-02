@@ -19,9 +19,6 @@ nav > button { flex: none; min-width: 0; margin-left: -1px; border-left: 1px sol
 main { flex: 1; min-height: 0; position: relative; }
 section { position: absolute; inset: 0; display: flex; flex-direction: column; visibility: hidden; }
 section.active { visibility: visible; }
-header { flex: none; display: flex; gap: 3ch; padding: 1px 8px; border-bottom: 1px solid; white-space: nowrap; overflow: hidden; }
-header > :nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
-header > :last-child { margin-left: auto; }
 
 .past { display: block; margin: 1.4em -8px 0; padding: 0 8px; border-bottom: 1px solid; }
 .resume { margin: 0 -8px; }
@@ -72,6 +69,7 @@ details[open] .preview { display: none; }
 .box { flex: none; display: flex; gap: 1ch; padding: 4px 8px; }
 .box textarea { flex: 1; min-width: 0; resize: none; outline: 0; max-height: 50vh; }
 footer { flex: none; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 2ch; padding: 3px 8px; background: light-dark(#fe9, #540); }
+.folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 footer a { color: inherit; }
 footer input { margin: 0; vertical-align: middle; }
 

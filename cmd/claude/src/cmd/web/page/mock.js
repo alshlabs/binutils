@@ -20,7 +20,6 @@ const SESSION = {
   branch: 'main',
   model: MODEL,
   models: MODELS,
-  version: '2.1.358',
   window: 200000,
   commands: [
     { name: 'clear', description: 'Start a new conversation' },

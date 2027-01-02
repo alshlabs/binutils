@@ -67,9 +67,6 @@ function App() {
 
   // The other chats are only hidden, so that they keep their draft and scroll position
   return html`
-    <header>
-      <b>claude web</b><span title=${session.cwd}>${session.cwd}</span><span>${session.branch}</span><span>${session.version}</span>
-    </header>
     <${Tabs} chats=${chats} selected=${job} onNew=${create} onClose=${close} />
     <main>
       ${unknown && missing === job && html`<div class="missing">There is no chat ${job}</div>`}
@@ -173,6 +170,7 @@ function Chat({ id, transcript, active, subagent, open, onNew }) {
           <b>▶\uFE0E▶\uFE0E yolo</b>${' '}
           <label><input type="checkbox" checked=${expand} onChange=${(event) => setExpand(event.target.checked)} /> expand</label>
         </span>
+        <span class="folder" title=${session.cwd}>${session.cwd} <b>${session.branch}</b></span>
         <b>MOCK</b>
         <a href=${models} title="Change the model">${session.model}</a>
         <span>${!working && seconds !== undefined && duration(seconds)} ${context && thousands(context)}${percent}</span>
