@@ -2,7 +2,7 @@
  * What the page shows, built from the messages Claude Code writes with `--output-format
  * stream-json`, and `web` messages from the server around it.
  */
-export const EMPTY_TRANSCRIPT = {
+const EMPTY_TRANSCRIPT = {
   session: { commands: [] },
   rows: [],
   nextKey: 0,
@@ -16,8 +16,19 @@ export const EMPTY_TRANSCRIPT = {
   stream: { blocks: {}, characters: 0 },
 }
 
+/** Adds `[{ chat, time, message }]` to `[{ id, transcript }]`, each to its own chat or a new one. */
+export function addToChats(chats, messages) {
+  const next = [...chats]
+  for (const [id, added] of Map.groupBy(messages, ({ chat }) => chat)) {
+    const at = next.findIndex((chat) => chat.id === id)
+    const transcript = addMessages(next[at]?.transcript ?? EMPTY_TRANSCRIPT, added)
+    next.splice(at === -1 ? next.length : at, 1, { id, transcript })
+  }
+  return next
+}
+
 /** Adds `[{ time, message }]`. Changed rows are replaced, so that only those are rendered again. */
-export function addMessages(transcript, messages) {
+function addMessages(transcript, messages) {
   const next = { ...transcript, rows: [...transcript.rows] }
   for (const { time, message } of messages) add(next, time, message)
   return next

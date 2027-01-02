@@ -17,7 +17,9 @@ claude web
 
 Serves a web page for Claude Code and prints its address, `http://127.0.0.1:7000` or the next free port up to 7099. Only this machine can open it. Ctrl+C stops it.
 
-**The page is a mock for now.** Its conversation is made up and Claude Code isn't started. These addresses show its states: `/`, `/#empty`, `/#working`, `/#menu`, `/#error` and `/#long`.
+The tabs at the top switch between chats, and `+ new` starts another one. Chats go on working while another is shown.
+
+**The page is a mock for now.** Its conversation is made up and Claude Code isn't started. These addresses show its states: `/`, `/#empty`, `/#working`, `/#menu`, `/#error`, `/#tabs` and `/#long`.
 
 `web` is only the subcommand as the first argument. To start Claude Code with the prompt "web", use `claude -- web`.
 

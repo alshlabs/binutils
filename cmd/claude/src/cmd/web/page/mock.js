@@ -131,13 +131,13 @@ function long() {
   return messages
 }
 
-/** Calls `onMessages` with lists of `{ time, message }`, now and whenever there are new ones. */
-export function connect(onMessages) {
+/** One chat, which starts with the messages of `past`. */
+function startChat(chat, past, onMessages) {
   const waiting = []
   let turn
   const emit = (...messages) => {
     const time = Date.now()
-    onMessages(messages.map((message) => ({ time, message })))
+    onMessages(messages.map((message) => ({ chat, time, message })))
   }
   const sleep = (ms, signal) => new Promise((resolve, reject) => {
     signal.throwIfAborted()
@@ -208,26 +208,46 @@ export function connect(onMessages) {
     }
   }
 
-  const state = location.hash.slice(1)
-  addEventListener('hashchange', () => location.reload())
-  const past = { '': conversation, working: conversation, error: conversation, long }[state]?.() ?? []
-  if (state === 'error') {
-    past.push(
-      prompt('now update the docs'),
-      failure('API Error: 529 The service is overloaded. Try again later.'),
-      prompt('try again'),
-      call(id('toolu'), 'Bash', { command: 'sleep 60' }),
-      { type: 'web', subtype: 'exited', error: 'Claude Code exited with status 1. The next prompt starts it again.\nError: out of memory' },
-    )
-  }
   const from = Date.now() - past.length * 3000
   onMessages([
-    { time: from, message: started() },
-    ...past.map((message, at) => ({ time: from + at * 3000, message })),
+    { chat, time: from, message: started() },
+    ...past.map((message, at) => ({ chat, time: from + at * 3000, message })),
   ])
+  return { run, send, interrupt: () => turn?.abort() }
+}
+
+const crash = () => [
+  prompt('now update the docs'),
+  failure('API Error: 529 The service is overloaded. Try again later.'),
+  prompt('try again'),
+  call(id('toolu'), 'Bash', { command: 'sleep 60' }),
+  { type: 'web', subtype: 'exited', error: 'Claude Code exited with status 1. The next prompt starts it again.\nError: out of memory' },
+]
+const short = (question) => [prompt(question), say('Done.'), result()]
+
+/** Calls `onMessages` with lists of `{ chat, time, message }`, now and whenever there are new ones. */
+export function connect(onMessages) {
+  const chats = new Map()
+  const create = (past = []) => {
+    const chat = id('chat')
+    chats.set(chat, startChat(chat, past, onMessages))
+    return chat
+  }
+
+  const state = location.hash.slice(1)
+  addEventListener('hashchange', () => location.reload())
+  const shown = { '': conversation, working: conversation, error: () => [...conversation(), ...crash()], long }[state]
+  const first = chats.get(create(shown?.()))
   if (state === 'working') {
-    run('now check the other crates', true)
-    send('and then update the README')
+    first.run('now check the other crates', true)
+    first.send('and then update the README')
+  }
+  if (state === '') {
+    create(short('update the README of rrm'))
+    chats.get(create()).run('review the whole repository', true)
+  }
+  if (state === 'tabs') {
+    for (let count = 1; count < 20; count++) create(short(`chat ${count} with a title that is too long for its tab`))
   }
   if (state === 'menu') {
     setTimeout(() => {
@@ -236,5 +256,9 @@ export function connect(onMessages) {
       box.dispatchEvent(new Event('input', { bubbles: true }))
     })
   }
-  return { send, interrupt: () => turn?.abort() }
+  return {
+    create: () => create(),
+    send: (chat, text) => chats.get(chat).send(text),
+    interrupt: (chat) => chats.get(chat).interrupt(),
+  }
 }

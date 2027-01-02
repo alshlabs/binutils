@@ -2,51 +2,88 @@ import {
   Component, html, render, useEffect, useLayoutEffect, useMemo, useRef, useState,
 } from '/vendor/htm-preact.js'
 import { connect } from '/mock.js'
-import { addMessages, EMPTY_TRANSCRIPT, outputTokens } from '/transcript.js'
+import { addToChats, outputTokens } from '/transcript.js'
 
 const RESULT_LINES = 3
 const SPINNER = '·✢✳✶✻✽✻✶✳✢'
 
 function App() {
-  const [transcript, setTranscript] = useState(EMPTY_TRANSCRIPT)
-  const [expand, setExpand] = useState(false)
+  // `[{ id, transcript }]`, in the order they were started
+  const [chats, setChats] = useState([])
+  const [selected, setSelected] = useState()
   const claude = useRef()
-  const { session, rows, queued, working, startedAt, seconds, context } = transcript
 
   useEffect(() => {
-    claude.current = connect((messages) => {
-      setTranscript((transcript) => addMessages(transcript, messages))
-    })
+    claude.current = connect((messages) => setChats((chats) => addToChats(chats, messages)))
   }, [])
 
-  const folder = session.cwd?.split(/[\\/]/).findLast(Boolean) ?? 'claude web'
+  const active = chats.find((chat) => chat.id === selected) ?? chats[0]
+  const folder = active?.transcript.session.cwd?.split(/[\\/]/).findLast(Boolean) ?? 'claude web'
+  const working = chats.some((chat) => chat.transcript.working)
   useEffect(() => {
     document.title = working ? `✻ ${folder}` : folder
   }, [working, folder])
 
-  const interrupt = () => claude.current.interrupt()
+  // The other chats are only hidden, so that they keep their draft and scroll position
+  return html`
+    <${Tabs} chats=${chats} active=${active} onSelect=${setSelected}
+      onNew=${async () => setSelected(await claude.current.create())} />
+    <main>
+      ${chats.map((chat) => html`
+        <${Chat} key=${chat.id} id=${chat.id} transcript=${chat.transcript} active=${chat === active} claude=${claude} />`)}
+    </main>
+  `
+}
+
+function Tabs({ chats, active, onSelect, onNew }) {
+  const view = useRef()
+  useEffect(() => {
+    view.current.querySelector('.selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [active?.id])
+  return html`
+    <nav>
+      <div ref=${view}>
+        ${chats.map(({ id, transcript: { rows, working } }) => {
+          const title = rows.find((row) => row.kind === 'prompt')?.text ?? 'new chat'
+          return html`
+            <button key=${id} class=${id === active.id ? 'selected' : ''} aria-current=${id === active.id}
+              title=${title} onClick=${() => onSelect(id)}>${working && '✻ '}${title}</button>`
+        })}
+      </div>
+      <button onClick=${onNew}>+ new</button>
+    </nav>
+  `
+}
+
+function Chat({ id, transcript, active, claude }) {
+  const [expand, setExpand] = useState(false)
+  const { session, rows, queued, working, startedAt, seconds, context } = transcript
+
+  const interrupt = () => claude.current.interrupt(id)
   const prompts = useMemo(
     () => rows.filter((row) => row.kind === 'prompt').map((row) => row.text),
     [rows],
   )
   const percent = session.window && context && ` (${Math.round((context / session.window) * 100)}%)`
   return html`
-    <header>
-      <b>claude web</b><span title=${session.cwd}>${session.cwd}</span><span>${session.branch}</span><span>${session.version}</span>
-    </header>
-    <${Log} rows=${rows} queued=${queued} cwd=${session.cwd} expand=${expand} />
-    ${working && html`<${Working} startedAt=${startedAt} tokens=${outputTokens(transcript)} onInterrupt=${interrupt} />`}
-    <${Prompt} prompts=${prompts} commands=${session.commands} working=${working}
-      onSend=${(text) => claude.current.send(text)} onInterrupt=${interrupt} />
-    <footer>
-      <span>
-        <b>▶\uFE0E▶\uFE0E yolo</b>${' '}
-        <label><input type="checkbox" checked=${expand} onChange=${(event) => setExpand(event.target.checked)} /> expand</label>
-      </span>
-      <b>MOCK</b>
-      <span>${session.model}</span>
-      <span>${!working && seconds !== undefined && duration(seconds)} ${context && thousands(context)}${percent}</span>
-    </footer>
+    <section class=${active ? 'active' : ''}>
+      <header>
+        <b>claude web</b><span title=${session.cwd}>${session.cwd}</span><span>${session.branch}</span><span>${session.version}</span>
+      </header>
+      <${Log} rows=${rows} queued=${queued} cwd=${session.cwd} expand=${expand} />
+      ${working && html`<${Working} startedAt=${startedAt} tokens=${outputTokens(transcript)} onInterrupt=${interrupt} />`}
+      <${Prompt} prompts=${prompts} commands=${session.commands} working=${working} active=${active}
+        onSend=${(text) => claude.current.send(id, text)} onInterrupt=${interrupt} />
+      <footer>
+        <span>
+          <b>▶\uFE0E▶\uFE0E yolo</b>${' '}
+          <label><input type="checkbox" checked=${expand} onChange=${(event) => setExpand(event.target.checked)} /> expand</label>
+        </span>
+        <b>MOCK</b>
+        <span>${session.model}</span>
+        <span>${!working && seconds !== undefined && duration(seconds)} ${context && thousands(context)}${percent}</span>
+      </footer>
+    </section>
   `
 }
 
@@ -79,7 +116,7 @@ function Log({ rows, queued, cwd, expand }) {
   }
 
   return html`
-    <div id="log" ref=${view} onScroll=${onScroll}>
+    <div class="log" ref=${view} onScroll=${onScroll}>
       ${!rows.length && html`<div class="hint">Claude works in ${cwd} without asking for permission. Type / for commands.</div>`}
       ${rows.map((row) => html`<${Row} key=${row.key} row=${row} cwd=${cwd} expand=${expand} />`)}
       ${queued.map((text, at) => html`
@@ -225,13 +262,13 @@ function Working({ startedAt, tokens, onInterrupt }) {
   }, [])
   const seconds = Math.max(Math.floor((Date.now() - startedAt) / 1000), 0)
   return html`
-    <div id="working">
+    <div class="working">
       ${SPINNER[tick % SPINNER.length]} Working… ${duration(seconds)} · ${thousands(tokens)} tokens · <button onClick=${onInterrupt}>esc to interrupt</button>
     </div>
   `
 }
 
-function Prompt({ prompts, commands, working, onSend, onInterrupt }) {
+function Prompt({ prompts, commands, working, active, onSend, onInterrupt }) {
   const [text, setText] = useState('')
   const [height, setHeight] = useState()
   const [selected, setSelected] = useState(0)
@@ -240,6 +277,7 @@ function Prompt({ prompts, commands, working, onSend, onInterrupt }) {
   const history = useRef({ back: 0, draft: '' })
   const box = useRef()
   const caret = useRef()
+  const list = useRef()
 
   const typed = /^\/(\S*)$/.exec(text)?.[1]
   const menu = typed === undefined || closed ? [] : commands.filter(({ name }) => name.startsWith(typed))
@@ -251,13 +289,15 @@ function Prompt({ prompts, commands, working, onSend, onInterrupt }) {
     if (caret.current !== undefined) box.current.setSelectionRange(caret.current, caret.current)
     caret.current = undefined
   }, [text, height])
-  useEffect(() => box.current.focus(), [])
   useEffect(() => {
-    document.querySelector('#menu .selected')?.scrollIntoView({ block: 'nearest' })
+    if (active) box.current.focus()
+  }, [active])
+  useEffect(() => {
+    list.current?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' })
   }, [selected, menu.length])
   useEffect(() => {
     const onKey = (event) => {
-      if (event.key !== 'Escape' || event.isComposing) return
+      if (!active || event.key !== 'Escape' || event.isComposing) return
       if (menu.length) setClosed(true)
       else if (working) onInterrupt()
     }
@@ -321,18 +361,18 @@ function Prompt({ prompts, commands, working, onSend, onInterrupt }) {
   }
 
   return html`
-    <div id="divider" title="Drag to resize, double-click to reset"
+    <div class="divider" title="Drag to resize, double-click to reset"
       onPointerDown=${(event) => event.target.setPointerCapture(event.pointerId)}
       onPointerMove=${onDrag}
       onDblClick=${() => setHeight(undefined)} />
     ${menu.length > 0 && html`
-      <div id="menu">
+      <div class="menu" ref=${list}>
         ${menu.map(({ name, description }, at) => html`
           <button key=${name} class=${at === selected ? 'selected' : ''} onClick=${() => complete(name)}>
             <span>/${name}</span><span>${description}</span>
           </button>`)}
       </div>`}
-    <div id="prompt">
+    <div class="box">
       <span class="mark">></span>
       <textarea ref=${box} rows="1" aria-label="Prompt" spellcheck=${false} value=${text}
         onInput=${(event) => change(event.target.value)} onKeyDown=${onKeyDown} />
