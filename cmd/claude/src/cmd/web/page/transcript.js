@@ -81,14 +81,14 @@ function addWeb(next, time, message) {
   }
 }
 
-function addAgent(next, { subtype, tool_use_id: id, description, subagent_type: type, usage, status }) {
+function addAgent(next, { subtype, tool_use_id: id, description, subagent_type: type, status }) {
   if (subtype === 'task_started' && type) {
     next.agents = [...next.agents, { id, type, description, status: 'running' }]
     return
   }
   const change = {
-    task_progress: { activity: description, usage },
-    task_notification: { status, usage },
+    task_progress: { activity: description },
+    task_notification: { status },
   }[subtype]
   if (!change) return
   next.agents = next.agents.map((agent) => (agent.id === id ? { ...agent, ...change } : agent))

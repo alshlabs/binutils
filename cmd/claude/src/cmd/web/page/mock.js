@@ -64,12 +64,11 @@ const agentStarted = (agent, type, description) => [
     message: { role: 'user', content: [{ type: 'text', text: `${description}. Report what you find in a few lines.` }] },
   },
 ]
-const usage = (tools) => ({ total_tokens: 3100 + tools * 1240, tool_uses: tools, duration_ms: tools * 2600 })
-const agentProgress = (agent, description, tools) => ({
-  type: 'system', subtype: 'task_progress', tool_use_id: agent, description, usage: usage(tools),
+const agentProgress = (agent, description) => ({
+  type: 'system', subtype: 'task_progress', tool_use_id: agent, description,
 })
-const agentEnded = (agent, status, tools) => ({
-  type: 'system', subtype: 'task_notification', tool_use_id: agent, status, usage: usage(tools),
+const agentEnded = (agent, status) => ({
+  type: 'system', subtype: 'task_notification', tool_use_id: agent, status,
 })
 const result = () => ({
   type: 'result', subtype: 'success', is_error: false, modelUsage: { [MODEL]: { contextWindow: SESSION.window } },
@@ -128,10 +127,10 @@ function conversation() {
     ...tool('Grep', { pattern: 'fs::remove_(file|dir)' }, 'cmd/rrm/src/walk.rs\nplatform/self_update/src/upgrade.rs', undefined, false, agent),
     ...read('cmd/rrm/src/walk.rs', 88, agent),
     assistant({ type: 'text', text: 'Only `walk.rs` has the same problem.' }, agent),
-    agentEnded(agent, 'completed', 2),
+    agentEnded(agent, 'completed'),
     toolResult(agent, 'Only `walk.rs` has the same problem.'),
     ...tool('WebSearch', { query: 'windows read-only attribute folder delete' }, 'The service is not available', undefined, true, other),
-    agentEnded(other, 'failed', 1),
+    agentEnded(other, 'failed'),
     toolResult(other, 'The search failed, so this was not checked.', undefined, true),
     ...tool('Bash', { command: 'cargo test -p rrm 2>&1 | tail -1' }, 'test result: ok. 10 passed; 0 failed; 0 ignored; finished in 0.05s'),
     ...tool('TodoWrite', todos('completed', 'completed', 'completed'), 'ok'),
@@ -206,20 +205,18 @@ function startChat(chat, past, onMessages) {
   const delegate = async (type, description, files, signal) => {
     const agent = id('toolu')
     emit(...agentStarted(agent, type, description), toolResult(agent, 'Started in the background'))
-    let tools = 0
     try {
-      while (tools < files) {
-        const path = `src/file_${tools + 1}.rs`
-        const [started, ended] = read(path, 40 + tools, agent)
-        tools++
-        emit(started, agentProgress(agent, `Reading ${path}`, tools))
+      for (let count = 1; count <= files; count++) {
+        const path = `src/file_${count}.rs`
+        const [started, ended] = read(path, 40 + count, agent)
+        emit(started, agentProgress(agent, `Reading ${path}`))
         await sleep(1500, signal)
         emit(ended)
       }
       emit(assistant({ type: 'text', text: `I read ${files} files and found **nothing** to report.` }, agent))
-      emit(agentEnded(agent, 'completed', tools))
+      emit(agentEnded(agent, 'completed'))
     } catch (error) {
-      emit(agentEnded(agent, 'stopped', tools))
+      emit(agentEnded(agent, 'stopped'))
       throw error
     }
   }

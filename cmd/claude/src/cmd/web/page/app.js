@@ -73,11 +73,10 @@ function Agents({ agents, selected, onSelect }) {
     <nav class="agents">
       <div ref=${view}>
         <button class=${selected ? '' : 'selected'} aria-current=${!selected} onClick=${() => onSelect()}>main</button>
-        ${agents.map(({ id, type, description, activity, status, usage }) => html`
+        ${agents.map(({ id, type, description, activity, status }) => html`
           <button key=${id} class=${id === selected ? 'selected' : ''} aria-current=${id === selected}
             title=${`${type}: ${description}\n${status === 'running' ? activity : status}`} onClick=${() => onSelect(id)}>
-            <span>${AGENT_MARKS[status] ?? '✗ '}${type}: ${description}</span>
-            ${usage && html`<small>${usage.tool_uses} ${usage.tool_uses === 1 ? 'tool' : 'tools'} · ${thousands(usage.total_tokens)} · ${duration(Math.round(usage.duration_ms / 1000))}</small>`}
+            ${AGENT_MARKS[status] ?? '✗ '}${type}: ${description}
           </button>`)}
       </div>
     </nav>
