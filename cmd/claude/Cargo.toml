@@ -14,5 +14,16 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+clap.workspace = true
+ctrlc = { workspace = true, features = ["termination"] }
 dunce.workspace = true
+jiff.workspace = true
 platform-exec.workspace = true
+platform-http.workspace = true
+platform-rpc.workspace = true
+platform-subagent-mcp.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

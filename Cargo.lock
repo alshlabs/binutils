@@ -420,8 +420,17 @@ name = "claude"
 version = "0.0.0-local"
 dependencies = [
  "anyhow",
+ "clap",
+ "ctrlc",
  "dunce",
+ "jiff",
  "platform-exec",
+ "platform-http",
+ "platform-rpc",
+ "platform-subagent-mcp",
+ "serde_json",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]
@@ -1963,6 +1972,7 @@ dependencies = [
  "dunce",
  "jiff",
  "platform-exec",
+ "platform-http",
  "platform-prompt",
  "platform-rpc",
  "platform-subagent-mcp",
@@ -1989,6 +1999,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ctrlc",
+]
+
+[[package]]
+name = "platform-http"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
 ]
 
 [[package]]

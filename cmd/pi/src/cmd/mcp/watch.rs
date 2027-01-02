@@ -1,20 +1,23 @@
 use std::fs::File;
 use std::io;
-use std::io::BufRead;
-use std::io::BufReader;
 use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
 use std::net::Ipv4Addr;
 use std::net::TcpListener;
-use std::net::TcpStream;
 use std::path::Path;
-use std::thread;
-use std::time::Duration;
 
 use anyhow::Context;
 use jiff::Timestamp;
+use platform_http::CSS;
+use platform_http::HTM_PREACT;
+use platform_http::HTML;
+use platform_http::JS;
+use platform_http::JSON;
+use platform_http::Response;
+use platform_http::TEXT;
+use platform_http::serve;
 use platform_subagent_mcp::log_path;
 use platform_subagent_mcp::session_running;
 use platform_subagent_mcp::valid_session_id;
@@ -25,47 +28,8 @@ use super::list::Session;
 use super::list::sessions;
 use super::tail::split_entry;
 
-const TIMEOUT: Duration = Duration::from_secs(10);
-/// Includes the cookies of every other server on localhost.
-const MAX_REQUEST: u64 = 64 * 1024;
 const MAX_LOG_PART: u64 = 1024 * 1024;
 const LOG_END: u64 = 64 * 1024;
-
-const HTML: &str = "text/html; charset=utf-8";
-const CSS: &str = "text/css; charset=utf-8";
-const JS: &str = "text/javascript; charset=utf-8";
-const JSON: &str = "application/json";
-const TEXT: &str = "text/plain; charset=utf-8";
-
-struct Response {
-  status: &'static str,
-  content_type: &'static str,
-  body: Vec<u8>,
-}
-
-impl Response {
-  fn ok(
-    content_type: &'static str,
-    body: impl Into<Vec<u8>>,
-  ) -> Response {
-    Response {
-      status: "200 OK",
-      content_type,
-      body: body.into(),
-    }
-  }
-
-  fn error(
-    status: &'static str,
-    message: impl Into<Vec<u8>>,
-  ) -> Response {
-    Response {
-      status,
-      content_type: TEXT,
-      body: message.into(),
-    }
-  }
-}
 
 /// Serves a web page that shows the sessions and their logs, to this machine only.
 pub fn watch(
@@ -78,89 +42,21 @@ pub fn watch(
   let port = listener.local_addr().context("read the port")?.port();
   writeln!(out, "Watching sessions on http://localhost:{port}")?;
   out.flush()?;
-  thread::scope(|scope| {
-    loop {
-      let started = listener.accept().and_then(|(stream, _)| {
-        thread::Builder::new().spawn_scoped(scope, move || {
-          // Browsers also open connections they don't use, or close them early
-          if let Err(error) = handle(sessions_dir, &stream)
-            && !error.is::<io::Error>()
-          {
-            eprintln!("pi mcp: answer a request: {error:#}");
-          }
-        })
-      });
-      if let Err(error) = started {
-        eprintln!("pi mcp: accept a connection: {error}");
-        thread::sleep(Duration::from_millis(100));
-      }
-    }
-  })
-}
-
-fn handle(
-  sessions_dir: &Path,
-  mut stream: &TcpStream,
-) -> anyhow::Result<()> {
-  stream.set_read_timeout(Some(TIMEOUT))?;
-  stream.set_write_timeout(Some(TIMEOUT))?;
-  let mut reader = BufReader::new(stream.take(MAX_REQUEST));
-  let mut request = String::new();
-  reader.read_line(&mut request)?;
-  let mut host = None;
-  loop {
-    let mut line = String::new();
-    if reader.read_line(&mut line)? == 0 {
-      return Ok(());
-    }
-    let line = line.trim_end();
-    if line.is_empty() {
-      break;
-    }
-    if let Some((name, value)) = line.split_once(':')
-      && name.eq_ignore_ascii_case("host")
-    {
-      host = Some(value.trim().to_owned());
-    }
-  }
-  let response = respond(sessions_dir, &request, host.as_deref());
-  write!(
-    stream,
-    "HTTP/1.1 {}\r\n\
-     Content-Type: {}\r\n\
-     Content-Length: {}\r\n\
-     Connection: close\r\n\
-     Cache-Control: no-store\r\n\
-     Content-Security-Policy: default-src 'self'; img-src data:; frame-ancestors 'none'\r\n\
-     X-Content-Type-Options: nosniff\r\n\r\n",
-    response.status,
-    response.content_type,
-    response.body.len()
-  )?;
-  stream.write_all(&response.body)?;
+  serve(&listener, "pi mcp", |target| respond(sessions_dir, target));
   Ok(())
 }
 
 fn respond(
   sessions_dir: &Path,
-  request: &str,
-  host: Option<&str>,
+  target: &str,
 ) -> Response {
-  // Otherwise a website could point its own name to this machine, and read the logs
-  if !host.is_some_and(is_local) {
-    return Response::error("403 Forbidden", "Open this page through localhost");
-  }
-  let mut parts = request.split_whitespace();
-  let (Some("GET"), Some(target)) = (parts.next(), parts.next()) else {
-    return Response::error("405 Method Not Allowed", "Only GET is supported");
-  };
   let (path, query) = target.split_once('?').unwrap_or((target, ""));
   let response = match path {
     "/" => Ok(Response::ok(HTML, include_str!("watch/index.html"))),
     "/style.css" => Ok(Response::ok(CSS, include_str!("watch/style.css"))),
     "/app.js" => Ok(Response::ok(JS, include_str!("watch/app.js"))),
     "/log.js" => Ok(Response::ok(JS, include_str!("watch/log.js"))),
-    "/vendor/htm-preact.js" => Ok(Response::ok(JS, include_str!("watch/vendor/htm-preact.js"))),
+    "/vendor/htm-preact.js" => Ok(Response::ok(JS, HTM_PREACT)),
     "/api/sessions" => sessions_json(sessions_dir),
     _ => {
       let id = path
@@ -178,12 +74,6 @@ fn respond(
   };
   response
     .unwrap_or_else(|error| Response::error("500 Internal Server Error", format!("{error:#}")))
-}
-
-/// Whether a `Host` header names this machine, with any port: it can be a forwarded one.
-fn is_local(host: &str) -> bool {
-  let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
-  name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1"
 }
 
 fn sessions_json(sessions_dir: &Path) -> anyhow::Result<Response> {
@@ -293,7 +183,7 @@ mod tests {
     dir: &Path,
     target: &str,
   ) -> (&'static str, String) {
-    let response = respond(dir, &format!("GET {target} HTTP/1.1"), Some("localhost:1"));
+    let response = respond(dir, target);
     (
       response.status,
       String::from_utf8_lossy(&response.body).into_owned(),
@@ -367,28 +257,6 @@ mod tests {
         "{target}"
       );
     }
-    Ok(())
-  }
-
-  #[test]
-  fn answers_only_get_requests_to_localhost() -> anyhow::Result<()> {
-    let root = tempfile::tempdir()?;
-    let status = |method: &str, host| {
-      let request = format!("{method} /api/sessions HTTP/1.1");
-      respond(root.path(), &request, host).status
-    };
-    for host in ["localhost", "localhost:4774", "LOCALHOST:80", "127.0.0.1:1"] {
-      assert_eq!(status("GET", Some(host)), "200 OK", "{host}");
-    }
-    for host in [
-      None,
-      Some(""),
-      Some("evil.test:4774"),
-      Some("localhost.evil.test"),
-    ] {
-      assert_eq!(status("GET", host), "403 Forbidden", "{host:?}");
-    }
-    assert_eq!(status("POST", Some("localhost")), "405 Method Not Allowed");
     Ok(())
   }
 }

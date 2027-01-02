@@ -180,4 +180,4 @@ There is no `self-update`. Delete the folder and extract the [latest release](ht
 
 ## License
 
-The wrapper and [Pi](https://github.com/earendil-works/pi/blob/main/LICENSE) are both MIT. The page of `--watch` includes [htm](https://github.com/developit/htm) (Apache-2.0) and [Preact](https://github.com/preactjs/preact) (MIT), with their licenses in `src/cmd/mcp/watch/vendor`.
+The wrapper and [Pi](https://github.com/earendil-works/pi/blob/main/LICENSE) are both MIT. The page of `--watch` includes [htm](https://github.com/developit/htm) (Apache-2.0) and [Preact](https://github.com/preactjs/preact) (MIT), with their licenses in [`platform/http/vendor`](../../platform/http/vendor).

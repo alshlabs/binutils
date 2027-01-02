@@ -1,0 +1,16 @@
+[package]
+name = "platform-http"
+description = "Small web server for pages that only this machine can open"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true

@@ -68,6 +68,7 @@ Dependency versions and features, package metadata and lints are declared once i
 
 `platform/<name>/`: library crates named `platform-<name>` (folder in snake_case, package in dash-case), shared code with no knowledge of any one tool. `lib.rs` follows the `mod.rs` rule.
 
+- `http`: web server for pages that only this machine can open, with the Preact they use.
 - `nodejs`: paths inside a portable Node.js install.
 - `prompt`: yes/no confirmation on the terminal.
 - `rpc`: newline-delimited JSON-RPC messages for stdio servers.
