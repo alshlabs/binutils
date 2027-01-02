@@ -16,9 +16,10 @@ use platform_http::HTML;
 use platform_http::JS;
 use platform_http::JSON;
 use platform_http::Response;
-use platform_http::TEXT;
 use platform_http::serve;
+use platform_subagent_mcp::LOG_JS;
 use platform_subagent_mcp::log_path;
+use platform_subagent_mcp::log_response;
 use platform_subagent_mcp::session_running;
 use platform_subagent_mcp::valid_session_id;
 use serde_json::Value;
@@ -28,7 +29,6 @@ use super::list::Session;
 use super::list::sessions;
 use super::tail::split_entry;
 
-const MAX_LOG_PART: u64 = 1024 * 1024;
 const LOG_END: u64 = 64 * 1024;
 
 /// Serves a web page that shows the sessions and their logs, to this machine only.
@@ -55,7 +55,7 @@ fn respond(
     "/" => Ok(Response::ok(HTML, include_str!("watch/index.html"))),
     "/style.css" => Ok(Response::ok(CSS, include_str!("watch/style.css"))),
     "/app.js" => Ok(Response::ok(JS, include_str!("watch/app.js"))),
-    "/log.js" => Ok(Response::ok(JS, include_str!("watch/log.js"))),
+    "/log.js" => Ok(Response::ok(JS, LOG_JS)),
     "/vendor/htm-preact.js" => Ok(Response::ok(JS, HTM_PREACT)),
     "/api/sessions" => sessions_json(sessions_dir),
     _ => {
@@ -67,7 +67,7 @@ fn respond(
         .strip_prefix("from=")
         .and_then(|from| from.parse().ok());
       match (id, from) {
-        (Some(id), Some(from)) => log_part(&log_path(&sessions_dir.join(id)), from),
+        (Some(id), Some(from)) => log_response(&log_path(&sessions_dir.join(id)), from),
         _ => Ok(Response::error("404 Not Found", "Not found")),
       }
     }
@@ -138,33 +138,6 @@ fn log_end(path: &Path) -> anyhow::Result<Option<&'static str>> {
     Some((_, entry)) if entry.starts_with("failed: ") => Some("failed"),
     _ => None,
   })
-}
-
-/// The log from a position on, which is empty at its end.
-fn log_part(
-  path: &Path,
-  from: u64,
-) -> anyhow::Result<Response> {
-  let mut log = match File::open(path) {
-    Ok(log) => log,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-      let message = "This session has no log; logs are deleted after 7 days";
-      return Ok(Response::error("404 Not Found", message));
-    }
-    Err(error) => return Err(error).with_context(|| format!("open {}", path.display())),
-  };
-  if from > log.metadata()?.len() {
-    return Ok(Response::error(
-      "416 Range Not Satisfiable",
-      "The log is shorter",
-    ));
-  }
-  let mut body = Vec::new();
-  log
-    .seek(SeekFrom::Start(from))
-    .and_then(|_| log.take(MAX_LOG_PART).read_to_end(&mut body))
-    .with_context(|| format!("read {}", path.display()))?;
-  Ok(Response::ok(TEXT, body))
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@
 //! `compact` starts pi the same way on a session that isn't running, sends it `compact` instead
 //! of a prompt, and returns the size of the context before and after.
 //!
-//! Each run appends to the session's `log`: who started it, its settings, tool calls, streamed
+//! Each run appends to the session's `log`: who started it, with the ID of the tool call if Claude Code did, its settings, tool calls, streamed
 //! text and thinking, token usage, and how it ended, with times in UTC. A starting server deletes
 //! the logs that weren't written to for 7 days, and the folders in `~/.cache/pi/notes`, where the
 //! skill keeps the notes of a plan, in which nothing changed for 30 days.
@@ -1442,7 +1442,7 @@ cat > /dev/null
         let mut call = json!({
           "name": "run",
           "arguments": {"prompt": "hi", "cwd": dir.path(), "thinking": "low"},
-          "_meta": {"progressToken": "t"},
+          "_meta": {"progressToken": "t", "claudecode/toolUseId": "toolu_1"},
         });
         rpc::write(&mut client_out, &rpc::request(2, "tools/call", &call))?;
         for expected in ["started", "let me look now", "bash: ls", "bash failed"] {
@@ -1465,6 +1465,7 @@ cat > /dev/null
           Some(&json!("context: 500/1000 (50%)"))
         );
         call["arguments"] = json!({"prompt": "hi", "session_id": id});
+        call["_meta"] = json!({});
         rpc::write(&mut client_out, &rpc::request(3, "tools/call", &call))?;
         let response = receive(reader)?;
         let log = subagent_mcp::log_path(&sessions.join(&id));
@@ -1493,7 +1494,7 @@ cat > /dev/null
         assert_eq!(
           entries,
           [
-            started.as_str(),
+            format!("{started} for toolu_1").as_str(),
             settings("low").as_str(),
             "[thinking] secret",
             "[text] let me look",

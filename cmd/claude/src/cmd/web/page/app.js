@@ -2,6 +2,7 @@ import {
   Component, html, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
 } from '/vendor/htm-preact.js'
 import { claude, connect } from '/claude.js'
+import { addText, EMPTY_LOG, shownEntries } from '/log.js'
 import { PreactRouter, useRouter, useRouteParams } from '/router.js'
 import { addToChats, outputTokens } from '/transcript.js'
 
@@ -188,11 +189,14 @@ function Chat({ id, transcript, active, subagent, open, onNew, onClear }) {
       <div class="logs">
         ${subagent && !agents.some(({ task }) => task === subagent) && html`
           <div class="missing">There is no subagent ${subagent} in this chat</div>`}
-        ${[{}, ...agents].map(({ id: of, task }) => html`
-          <${Log} key=${of ?? 'main'} all=${rows} of=${of} shown=${task === subagent} queued=${of ? NONE : queued}
-            cwd=${session.cwd} expand=${expand}>
-            ${!of && empty && html`<${Resume} chat=${id} open=${open} />`}
-          <//>`)}
+        <${Conversation} key="main" all=${rows} shown=${!subagent} queued=${queued} cwd=${session.cwd} expand=${expand}>
+          ${!rows.length && html`<div class="hint">Claude works in ${session.cwd} without asking for permission. Type / for commands.</div>`}
+          ${empty && html`<${Resume} chat=${id} open=${open} />`}
+        <//>
+        ${agents.map((agent) => (agent.calls
+          ? html`<${PiConversation} key=${agent.id} agent=${agent} shown=${agent.task === subagent} cwd=${session.cwd} expand=${expand} />`
+          : html`<${Conversation} key=${agent.id} all=${rows} of=${agent.id} shown=${agent.task === subagent} queued=${NONE}
+              cwd=${session.cwd} expand=${expand} />`))}
       </div>
       ${working && html`<${Working} tokens=${outputTokens(transcript)} onInterrupt=${interrupt} />`}
       <${Prompt} prompts=${prompts} commands=${commands} working=${working} active=${active}
@@ -211,9 +215,95 @@ const NONE = []
 const RESUME = { name: 'resume', description: 'Continue an older conversation' }
 
 /** The conversation with Claude, or `of` a subagent. */
-function Log({ all, of, shown, queued, cwd, expand, children }) {
+function Conversation({ all, of, ...props }) {
   // Claude Code doesn't tell all of its thinking
   const rows = useMemo(() => all.filter((row) => row.parent === of && (row.kind !== 'thinking' || row.text)), [all, of])
+  return html`<${Log} rows=${rows} ...${props} />`
+}
+
+const POLL_MS = 1000
+
+/** A session of Pi, which writes what it does to a log. */
+function PiConversation({ agent: { id, session, status, calls }, shown, cwd, expand }) {
+  const [log, setLog] = useState(EMPTY_LOG)
+  const [error, setError] = useState()
+  const position = useRef({ bytes: 0, decoder: new TextDecoder() })
+  const running = status === 'running'
+
+  useEffect(() => {
+    if (!shown) return
+    const abort = new AbortController()
+    const { signal } = abort
+    let timer
+    const load = async () => {
+      try {
+        while (true) {
+          const { bytes, decoder } = position.current
+          const response = await claude.piLog({ session, call: id, from: bytes, signal })
+          if (response.status === 416) {
+            // The log was deleted and started again
+            position.current = { bytes: 0, decoder: new TextDecoder() }
+            setLog(EMPTY_LOG)
+            continue
+          }
+          if (!response.ok) throw new Error(await response.text())
+          const body = await response.arrayBuffer()
+          if (signal.aborted) return
+          setError()
+          if (!body.byteLength) break
+          position.current.bytes += body.byteLength
+          const text = decoder.decode(body, { stream: true })
+          setLog((log) => addText(log, text))
+        }
+      } catch (error) {
+        if (signal.aborted) return
+        setError(error.message)
+        if (!running) return
+      }
+      // Also after the end, as Pi goes on for a moment when it is interrupted
+      timer = setTimeout(load, POLL_MS)
+    }
+    load()
+    return () => {
+      abort.abort()
+      clearTimeout(timer)
+    }
+  }, [shown, session, running])
+
+  const rows = useMemo(() => {
+    const entries = shownEntries(log)
+    if (entries.length) return entries.flatMap((entry, key) => piRow(entry, key, calls) ?? [])
+    const text = error ?? (running ? 'Waiting for the log of Pi. An older pi only shows it at the end.' : 'There is no log')
+    const time = calls.at(-1).time
+    return [
+      ...calls.map(({ time, prompt }, key) => ({ key, time, kind: 'prompt', text: prompt })),
+      { key: 'missing', time, kind: 'note', text },
+    ]
+  }, [log, calls, error, running])
+  return html`<${Log} rows=${rows} shown=${shown} queued=${NONE} cwd=${cwd} expand=${expand} />`
+}
+
+// The entries of a log stay the same, so that only new ones are rendered
+const piRows = new WeakMap()
+
+/** The row of an entry of the log, if it is shown. */
+function piRow(entry, key, calls) {
+  if (!piRows.has(entry)) piRows.set(entry, newPiRow(entry, key, calls))
+  return piRows.get(entry)
+}
+
+function newPiRow({ time: at, kind, tool, text }, key, calls) {
+  const row = { key, time: Date.parse(at), kind: 'note', text }
+  if (kind === 'info' && text.startsWith('tokens: ')) return
+  if (kind === 'start') {
+    const prompt = calls.find(({ id }) => text.endsWith(` for ${id}`))?.prompt
+    return prompt ? { ...row, kind: 'prompt', text: prompt } : row
+  }
+  if (kind === 'tool') return { ...row, kind, name: tool, input: { command: text }, result: { text: '' } }
+  return ['text', 'thinking', 'error'].includes(kind) ? { ...row, kind } : row
+}
+
+function Log({ rows, shown, queued, cwd, expand, children }) {
   const view = useRef()
   const follow = useRef(true)
   const lastTop = useRef(0)
@@ -242,7 +332,6 @@ function Log({ all, of, shown, queued, cwd, expand, children }) {
 
   return html`
     <div class=${`log ${shown ? 'shown' : ''}`} ref=${view} onScroll=${onScroll}>
-      ${!rows.length && !of && html`<div class="hint">Claude works in ${cwd} without asking for permission. Type / for commands.</div>`}
       ${children}
       ${rows.map((row) => html`<${Row} key=${row.key} row=${row} cwd=${cwd} expand=${expand} />`)}
       ${queued.map(({ uuid, text }) => html`

@@ -7,7 +7,7 @@ const EMPTY_TRANSCRIPT = {
   rows: [],
   nextKey: 0,
   // The subagents: `id` is that of the call that started them, and the `parent` of their rows;
-  // `task` is their own
+  // `task` is their own. Those of Pi have `calls`, and their rows are in the log of its `session`
   agents: [],
   // `{ uuid, text }` of the prompts Claude Code hasn't taken yet
   queued: [],
@@ -139,6 +139,26 @@ function addAgent(next, time, { subtype, tool_use_id: id, task_id: task, descrip
   if (status) stopTools(next, id)
 }
 
+/** A call of `pi --mode mcp`, which starts a session or continues one. */
+function startPi(next, time, { id, input: { prompt = '', session_id: session } }, parent) {
+  const known = session && next.agents.find((agent) => agent.session === session)
+  const agent = known || { id, task: id, type: 'pi', description: prompt.split('\n', 1)[0], session, calls: [] }
+  const started = { ...agent, parent, status: 'running', activity: 'working', calls: [...agent.calls, { id, time, prompt }] }
+  next.agents = known ? next.agents.map((other) => (other === known ? started : other)) : [...next.agents, started]
+}
+
+function endPi(next, call, { text, failed }) {
+  const agent = next.agents.find(({ calls }) => calls?.some(({ id }) => id === call))
+  if (!agent) return
+  const session = [...text.matchAll(/^session_id: (\S+)$/gm)].at(-1)?.[1] ?? agent.session
+  const ended = { ...agent, session, status: failed ? 'failed' : 'completed' }
+  // In a terminal, Claude Code moves long calls to the background. A resumed chat can't tell which
+  // session those had
+  next.agents = session || failed
+    ? next.agents.map((other) => (other === agent ? ended : other))
+    : next.agents.filter((other) => other !== agent)
+}
+
 /** The blocks of an answer that are shown. */
 const SHOWN = ['text', 'thinking', 'tool_use']
 
@@ -174,6 +194,7 @@ function addAssistant(next, time, { id, model, content, usage }, parent) {
       const { id, name, input } = block
       const known = update(next, (row) => row.id === id, () => ({ time, input }))
       if (!known) push(next, { time, kind: 'tool', id, name, input }, parent)
+      if (name === 'mcp__pi__run') startPi(next, time, block, parent)
     } else if (SHOWN.includes(block.type)) {
       const text = block.text ?? block.thinking
       // The parts can be incomplete, as the server drops them once it has the whole. Its time is
@@ -201,6 +222,7 @@ function addUser(next, time, { message, tool_use_result: details }, parent) {
     if (block.type === 'tool_result') {
       const result = { text: resultText(details?.report ?? block.content), failed: block.is_error, details }
       update(next, (row) => row.id === block.tool_use_id, () => ({ result }))
+      endPi(next, block.tool_use_id, result)
     } else if (block.type === 'text' && parent) {
       // The first one is already there, from the start of the subagent
       const first = next.agents.some(({ id, prompt }) => id === parent && prompt === block.text)
@@ -242,6 +264,8 @@ function endTurn(next, time) {
 
 /** Ends the tools without a result, as those that were stopped don't get one. */
 function stopTools(next, parent) {
+  next.agents = next.agents.map((agent) => (
+    agent.calls && agent.status === 'running' && agent.parent === parent ? { ...agent, status: 'stopped' } : agent))
   next.rows = next.rows.map((row) => (
     row.kind === 'tool' && !row.result && row.parent === parent ? { ...row, result: { text: '' } } : row))
 }

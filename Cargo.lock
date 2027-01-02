@@ -2058,6 +2058,7 @@ dependencies = [
  "anyhow",
  "dunce",
  "nix",
+ "platform-http",
  "platform-rpc",
  "serde",
  "serde_json",
