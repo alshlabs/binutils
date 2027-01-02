@@ -76,6 +76,12 @@ Dependency versions and features, package metadata and lints are declared once i
 - `exec`: process replacement.
 - `subagent_mcp`: MCP server that delegates tasks to an agent process, with its sessions and logs.
 
+## Web
+
+HTTP handlers live in `src/cmd/serve/handlers/`, one file per route named `<path>_<method>.rs` (`api_health_get.rs` for `GET /api/health`), re-exported from `mod.rs`. A handler never calls another handler.
+
+Commands with a web UI are npm workspaces of the root `package.json`, which declares all npm dependencies, never the command's own; run `npm install` once for all of them. After a change to web files run `just typecheck` and `just format` in `cmd/<name>`; scripts go in the `justfile`, not in `package.json`. Their libraries are vendored in `vendor/web/<library>@<version>/` as pre-bundled ES modules with their license, and shared: a command embeds only those it uses. A module's name ends in the first 8 hex digits of the SHA-256 of its content, as browsers keep it for a year; when its content changes, rename it and update the import maps that refer to it. That also makes the commands that use it release.
+
 ## Docs
 
 Every crate has its own `README.md`. For a library crate keep it minimal: a succinct description of its purpose, its public API and usage examples. Update it with any change to the public API. For a command it is the user documentation: what it does, usage examples, options and file layout. Update it with any change to those.

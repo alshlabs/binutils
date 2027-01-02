@@ -8,6 +8,8 @@ bento serve
 
 It listens on <http://127.0.0.1:8080>, reachable from this machine only. Stop it with `Ctrl+C`.
 
+`GET /api/healthy/live` answers `{"status":"healthy"}` while the server runs.
+
 To update in place, run `bento self-update`.
 
 ## Web files
@@ -16,16 +18,16 @@ The page is the files in [`src/cmd/serve/web`](src/cmd/serve/web), written in Ty
 
 Release builds embed the files. Debug builds read them from the source folder on each request, so a browser refresh shows a change.
 
-Libraries are pre-bundled ES modules in `vendor/<library>@<version>`, mapped in the import map of `index.html`. Their names end in the first 8 hex digits of the SHA-256 of their content, as browsers keep them for a year: rename a file when its content changes.
+Libraries come from [`vendor/web`](../../vendor/web), shared by all commands, and are served at `/vendor/<library>@<version>/`. To use one, add it to `VENDORED` in `src/cmd/serve/handlers/vendor_files_get.rs`, which embeds it in the binary, to the import map of `index.html`, and to `devDependencies` in the root `package.json` for its types.
 
 Check types and format, in `cmd/bento`:
 
 ```bash
 npm install
-npm run typecheck
-npm run format
+just typecheck
+just format
 ```
 
 ## License
 
-MIT. It includes [Preact](https://github.com/preactjs/preact) (MIT), with its license in `src/cmd/serve/web/vendor`.
+MIT. It includes [Preact](https://github.com/preactjs/preact) (MIT), with its license in `vendor/web`.

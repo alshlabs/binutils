@@ -1,3 +1,11 @@
 bin := "bento"
 
 import '../common.just'
+
+# Check the types of the web files
+typecheck:
+  npx --no-install tsc -p src/cmd/serve/web --noEmit
+
+# Format the web files
+format:
+  npx --no-install prettier --write src/cmd/serve/web

@@ -17,10 +17,12 @@ anyhow.workspace = true
 clap.workspace = true
 include_dir.workspace = true
 platform-self-update.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 uhttp = { workspace = true, features = [
   "file_server_include_dir",
   "file_server_transpile",
+  "router",
 ] }
 
 [dev-dependencies]
