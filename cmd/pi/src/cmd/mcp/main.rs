@@ -22,8 +22,9 @@
 //! skill keeps the notes of a plan, in which nothing changed for 30 days.
 //!
 //! `--list` prints the sessions and whether they are running, which their locks tell. `--tail`
-//! and `--tail-raw` follow the log of a session until its run ends. `--tidy` deletes the sessions
-//! that aren't running.
+//! and `--tail-raw` follow the log of a session until its run ends. `--watch` serves a web page on
+//! localhost that shows both, and only reads the files of the sessions. `--tidy` deletes the
+//! sessions that aren't running.
 //!
 //! `--install claude` writes the skill `/pi-subagent-review-loop` to Claude Code's user folder
 //! (`CLAUDE_CONFIG_DIR`, default `~/.claude`), and asks before it replaces a different one.
@@ -106,6 +107,7 @@ use super::stats::Stats;
 use super::tail::Styled;
 use super::tail::tail;
 use super::tidy::tidy;
+use super::watch::watch;
 use crate::pi;
 
 const DEFAULT_MODEL: &str = "prospecta/deepseek-flash";
@@ -138,6 +140,10 @@ pub struct PiMcpCommand {
   #[arg(long, value_name = "SESSION_ID")]
   tail_raw: Option<String>,
 
+  /// Serve a web page on localhost that shows the sessions and follows what they do
+  #[arg(long, value_name = "PORT", num_args = 0..=1, default_missing_value = "4774")]
+  watch: Option<u16>,
+
   /// Delete every session that isn't running, with its conversation and log. They can't be
   /// continued or restored
   #[arg(long)]
@@ -158,6 +164,8 @@ pub fn main(args: &PiMcpCommand) -> anyhow::Result<()> {
     tail_styled(&sessions_dir, id, stdout)
   } else if let Some(id) = &args.tail_raw {
     tail(&sessions_dir, id, &mut stdout)
+  } else if let Some(port) = args.watch {
+    watch(&sessions_dir, port, &mut stdout)
   } else if args.tidy {
     tidy(&sessions_dir, &mut stdout)
   } else if let Some(harness) = args.install {

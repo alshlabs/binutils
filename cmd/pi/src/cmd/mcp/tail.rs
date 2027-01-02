@@ -80,6 +80,12 @@ pub fn printable(text: &str) -> String {
     .collect()
 }
 
+/// The time and the text of a log line that starts an entry.
+pub fn split_entry(line: &str) -> Option<(Timestamp, &str)> {
+  let (time, entry) = line.split_at_checked(TIME_LEN)?;
+  Some((time.parse().ok()?, entry.strip_prefix(' ')?))
+}
+
 /// Styles the log that is written to it, and passes it on.
 pub struct Styled<W> {
   out: W,
@@ -150,10 +156,7 @@ impl<W: Write> Styled<W> {
     let end = self.pending.iter().position(|byte| *byte == b'\n');
     let line = self.pending.get(..end.unwrap_or(self.pending.len()));
     let line = String::from_utf8_lossy(line.unwrap_or_default()).into_owned();
-    let entry = line
-      .split_at_checked(TIME_LEN)
-      .and_then(|(time, entry)| Some((time.parse().ok()?, entry.strip_prefix(' ')?)));
-    let Some((time, entry)) = entry else {
+    let Some((time, entry)) = split_entry(&line) else {
       self.color = "";
       self.in_line = end.is_some();
       return Ok(self.in_line);
