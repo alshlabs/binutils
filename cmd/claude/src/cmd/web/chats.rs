@@ -63,13 +63,30 @@ struct Chat {
   /// Also the id of its conversation in Claude Code.
   id: String,
   process: Option<Process>,
-  /// Whether Claude Code has stored the conversation.
-  stored: bool,
+  /// The stored conversation that Claude Code continues, which is another one for a fork without
+  /// a prompt.
+  from: Option<Source>,
   /// The model that was chosen on the page.
   model: Option<String>,
   branch: Option<String>,
   /// Where the log has the parts of the message that is being written.
   parts: Vec<usize>,
+}
+
+#[derive(Clone)]
+struct Source {
+  id: String,
+  /// The last record that a fork copies, if not all.
+  until: Option<String>,
+}
+
+impl Source {
+  fn whole(id: &str) -> Source {
+    Source {
+      id: id.to_owned(),
+      until: None,
+    }
+  }
 }
 
 struct Process {
@@ -114,17 +131,9 @@ impl Chats {
       .map_err(|error| anyhow::anyhow!("{error:#}"))
   }
 
-  /// The older conversations that aren't open.
+  /// The conversations of the folder, also those that are open.
   pub fn past(&self) -> anyhow::Result<Vec<Value>> {
-    let mut past = history::conversations(self.history()?)?;
-    let state = self.lock()?;
-    past.retain(|conversation| {
-      !state
-        .chats
-        .iter()
-        .any(|chat| conversation["id"] == *chat.id)
-    });
-    Ok(past)
+    history::conversations(self.history()?)
   }
 
   /// Starts a new chat, in the place of the chat `replaces` if there is one. Returns its id.
@@ -133,7 +142,7 @@ impl Chats {
     replaces: Option<&str>,
   ) -> anyhow::Result<String> {
     let id = Uuid::new_v4().to_string();
-    self.open(&id, false, Vec::new(), replaces)?;
+    self.open(&id, None, None, Vec::new(), replaces)?;
     Ok(id)
   }
 
@@ -150,14 +159,46 @@ impl Chats {
     let Some(path) = history::conversation(self.history()?, id) else {
       return Ok(false);
     };
-    self.open(id, true, history::messages(&path)?, replaces)?;
+    let messages = history::messages(&path, None)?;
+    self.open(id, Some(Source::whole(id)), None, messages, replaces)?;
     Ok(true)
+  }
+
+  /// Starts a new chat with a copy of the conversation of another one, up to the prompt `before`
+  /// if there is one. Returns its id.
+  pub fn fork(
+    self: &Arc<Self>,
+    id: &str,
+    before: Option<&str>,
+  ) -> anyhow::Result<String> {
+    let (model, from) = {
+      let mut state = self.lock()?;
+      let chat = state.chat(id)?;
+      (chat.model.clone(), chat.from.clone())
+    };
+    let stored = from.and_then(|from| {
+      let path = history::conversation(self.history.as_ref().ok()?, &from.id)?;
+      Some((from, path))
+    });
+    let (mut from, path) = stored.context("Claude Code has not stored this chat")?;
+    let fork = Uuid::new_v4().to_string();
+    if let Some(prompt) = before {
+      from.until = history::before(&path, prompt)?;
+      if from.until.is_none() {
+        self.open(&fork, None, model, Vec::new(), None)?;
+        return Ok(fork);
+      }
+    }
+    let messages = history::messages(&path, from.until.as_deref())?;
+    self.open(&fork, Some(from), model, messages, None)?;
+    Ok(fork)
   }
 
   fn open(
     self: &Arc<Self>,
     id: &str,
-    stored: bool,
+    from: Option<Source>,
+    model: Option<String>,
     messages: Vec<(u64, Value)>,
     replaces: Option<&str>,
   ) -> anyhow::Result<()> {
@@ -172,7 +213,11 @@ impl Chats {
       "type": "web",
       "subtype": "started",
       "replaces": replaces,
-      "session": {"cwd": self.cwd.to_string_lossy(), "branch": branch},
+      "session": {
+        "cwd": self.cwd.to_string_lossy(),
+        "branch": branch,
+        "forked": from.as_ref().is_some_and(|from| from.id != id),
+      },
     });
     state.push(id, now(), &started)?;
     for (time, message) in messages {
@@ -181,8 +226,8 @@ impl Chats {
     let mut chat = Chat {
       id: id.to_owned(),
       process: None,
-      stored,
-      model: None,
+      from,
+      model,
       branch,
       parts: Vec::new(),
     };
@@ -230,14 +275,22 @@ impl Chats {
     self: &Arc<Self>,
     id: &str,
     text: &str,
+    files: &[Value],
   ) -> anyhow::Result<()> {
     let uuid = Uuid::new_v4().to_string();
+    let files = files.iter().map(file).collect::<Result<Vec<_>, _>>()?;
+    let mut content = files.clone();
+    // The API refuses an empty text
+    if !text.trim().is_empty() {
+      content.push(json!({"type": "text", "text": text}));
+    }
     let message = json!({
       "type": "user",
       "uuid": uuid,
-      "message": {"role": "user", "content": text},
+      "message": {"role": "user", "content": if files.is_empty() { json!(text) } else { json!(content) }},
     });
-    let shown = json!({"type": "web", "subtype": "prompt", "uuid": uuid, "text": text});
+    let shown =
+      json!({"type": "web", "subtype": "prompt", "uuid": uuid, "text": text, "files": files});
     self.send(id, &shown, message)
   }
 
@@ -269,6 +322,45 @@ impl Chats {
         .send(request)
         .context("Claude Code has ended")?;
     }
+    Ok(())
+  }
+
+  /// Hides the tab of a subagent in all browsers, and stops the subagent if `stop` is set.
+  pub fn close_subagent(
+    &self,
+    id: &str,
+    task: &str,
+    stop: bool,
+  ) -> anyhow::Result<()> {
+    let mut state = self.lock()?;
+    if let Some(process) = &state.chat(id)?.process
+      && stop
+    {
+      let request = control("stop", &json!({"subtype": "stop_task", "task_id": task}));
+      process
+        .input
+        .send(request)
+        .context("Claude Code has ended")?;
+    }
+    let closed = json!({"type": "web", "subtype": "subagent_closed", "task": task});
+    state.push(id, now(), &closed)?;
+    drop(state);
+    self.changed.notify_all();
+    Ok(())
+  }
+
+  /// Shows the tab of a closed subagent again in all browsers.
+  pub fn open_subagent(
+    &self,
+    id: &str,
+    task: &str,
+  ) -> anyhow::Result<()> {
+    let mut state = self.lock()?;
+    state.chat(id)?;
+    let opened = json!({"type": "web", "subtype": "subagent_opened", "task": task});
+    state.push(id, now(), &opened)?;
+    drop(state);
+    self.changed.notify_all();
     Ok(())
   }
 
@@ -316,18 +408,25 @@ impl Chats {
         "--include-partial-messages",
         "--forward-subagent-text",
         "--thinking-display=summarized",
+        "--prompt-suggestions=true",
         "--dangerously-skip-permissions",
       ])
-      .arg(if chat.stored {
-        "--resume"
-      } else {
-        "--session-id"
-      })
-      .arg(&chat.id)
       .current_dir(&self.cwd)
       .stdin(Stdio::piped())
       .stdout(Stdio::piped())
       .stderr(Stdio::piped());
+    if let Some(from) = &chat.from {
+      command.args(["--resume", &from.id]);
+      if let Some(until) = &from.until {
+        command.args(["--resume-session-at", until]);
+      }
+    }
+    if chat.from.as_ref().is_none_or(|from| from.id != chat.id) {
+      if chat.from.is_some() {
+        command.arg("--fork-session");
+      }
+      command.args(["--session-id", &chat.id]);
+    }
     if let Some(model) = &chat.model {
       command.arg(format!("--model={model}"));
     }
@@ -429,7 +528,7 @@ impl Chats {
       return Ok(false);
     };
     if message["subtype"] == "init" {
-      chat.stored = true;
+      chat.from = Some(Source::whole(id));
     }
     let event = message["event"]["type"].as_str();
     // The whole message follows its parts, except for the number of its tokens
@@ -573,6 +672,41 @@ impl State {
   }
 }
 
+/// The block for a file from the browser: a text, or an image whose data starts as its type does.
+fn file(block: &Value) -> anyhow::Result<Value> {
+  let source = &block["source"];
+  let kind = source["media_type"].as_str().unwrap_or_default();
+  let data = source["data"].as_str().unwrap_or_default();
+  if block["type"] == "document" {
+    let title = block["title"].as_str().context("a file has no name")?;
+    anyhow::ensure!(!data.trim().is_empty(), "{title} is empty");
+    return Ok(json!({
+      "type": "document",
+      "title": title,
+      "source": {"type": "text", "media_type": "text/plain", "data": data},
+    }));
+  }
+  // The first bytes of each, in Base64
+  let matches = match kind {
+    "image/png" => data.starts_with("iVBORw0KGgo"),
+    "image/jpeg" => data.starts_with("/9j/"),
+    "image/gif" => data.starts_with("R0lGOD"),
+    "image/webp" => data.starts_with("UklGR") && data.get(12..16) == Some("RUJQ"),
+    _ => false,
+  };
+  let base64 = data
+    .bytes()
+    .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte));
+  anyhow::ensure!(
+    matches && base64,
+    "the prompt has an image that isn't a PNG, JPEG, GIF or WebP"
+  );
+  Ok(json!({
+    "type": "image",
+    "source": {"type": "base64", "media_type": kind, "data": data},
+  }))
+}
+
 /// A request to Claude Code. Its answer has the same id, so `name` tells what it is for.
 fn control(
   name: &str,
@@ -597,7 +731,7 @@ fn session(changed: &Value) -> Value {
 /// or large, as the whole of each edited file is.
 pub fn trim(mut message: Value) -> Option<Value> {
   match message["type"].as_str()? {
-    "assistant" | "stream_event" | "command_lifecycle" => Some(message),
+    "assistant" | "stream_event" | "command_lifecycle" | "prompt_suggestion" => Some(message),
     "user" => {
       let result = &message["tool_use_result"];
       let trimmed = json!({
@@ -736,6 +870,34 @@ mod tests {
     assert_eq!(trim(json!({"type": "rate_limit_event"})), None);
   }
 
+  #[test]
+  fn takes_only_images_and_texts() {
+    let check = |kind: &str, data: &str| {
+      file(&json!({"type": "image", "source": {"media_type": kind, "data": data}})).is_ok()
+    };
+    for (kind, data) in [
+      ("image/png", "iVBORw0KGgoAAAA="),
+      ("image/jpeg", "/9j/4AAQ"),
+      ("image/gif", "R0lGODlh"),
+      ("image/webp", "UklGRgAAAABXRUJQVlA4"),
+    ] {
+      assert!(check(kind, data), "{kind}");
+      assert!(!check("image/svg+xml", data), "{kind}");
+      assert!(!check(kind, &format!("{data}\"")), "{kind}");
+    }
+    assert!(!check("image/png", "/9j/4AAQ"));
+    assert!(!check("image/webp", "UklGRgAAAABXQVZF"));
+    assert!(file(&json!("text")).is_err());
+    let text = |data: &str| {
+      json!({
+        "type": "document", "title": "a.md",
+        "source": {"type": "text", "media_type": "text/plain", "data": data},
+      })
+    };
+    assert_eq!(file(&text("# A")).ok(), Some(text("# A")));
+    assert!(file(&text(" ")).is_err());
+  }
+
   #[cfg(unix)]
   mod process {
     use std::fs;
@@ -750,6 +912,10 @@ while read -r line; do
   case "$line" in
     *'"get_settings"'*)
       echo '{"type":"control_response","response":{"subtype":"success","request_id":"settings:1","response":{"applied":{"model":"m1"}}}}' ;;
+    *'"task_id":"t1"'*)
+      echo '{"type":"control_response","response":{"subtype":"error","request_id":"stop:1","error":"can'"'"'t stop t1"}}' ;;
+    *'"task_id":"t2"'*)
+      echo '{"type":"control_response","response":{"subtype":"error","request_id":"stop:1","error":"can'"'"'t stop t2"}}' ;;
     *'"content":"hi"'*)
       echo '{"type":"system","subtype":"init","model":"m1"}'
       echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m"}}}'
@@ -797,7 +963,7 @@ done
       let chats = chats(dir.path())?;
       let id = chats.create(None)?;
       log_with(&chats, r#""model":"m1""#)?;
-      chats.prompt(&id, "hi")?;
+      chats.prompt(&id, "hi", &[])?;
       let log = log_with(&chats, r#""type":"result""#)?;
       assert!(
         log.contains("whole") && log.contains("output_tokens"),
@@ -806,7 +972,7 @@ done
       assert!(!log.contains("part"), "{log}");
 
       chats.set_model(&id, "m2")?;
-      chats.prompt(&id, "die")?;
+      chats.prompt(&id, "die", &[])?;
       let log = log_with(&chats, r#""subtype":"exited""#)?;
       assert!(
         log.contains("exit status: 3") && log.contains("out of memory"),
@@ -818,7 +984,7 @@ done
         .map_err(|_| anyhow::anyhow!("poisoned"))?
         .log
         .len();
-      chats.prompt(&id, "hi")?;
+      chats.prompt(&id, "hi", &[])?;
       while !chats.messages_from(&mut seen)?.contains("result") {}
       chats.stop()?;
       let args = fs::read_to_string(dir.path().join("args"))?;
@@ -835,12 +1001,75 @@ done
     }
 
     #[test]
+    fn forks_a_stored_chat() -> anyhow::Result<()> {
+      let dir = tempfile::tempdir()?;
+      let chats = chats(dir.path())?;
+      let first = chats.create(None)?;
+      assert!(chats.fork(&first, None).is_err());
+      let history = dir.path().join("history");
+      fs::create_dir(&history)?;
+      let old = json!({"type": "user", "uuid": "a", "message": {"content": "old prompt"}});
+      let last =
+        json!({"type": "user", "uuid": "b", "parentUuid": "a", "message": {"content": "last"}});
+      fs::write(
+        history.join(format!("{first}.jsonl")),
+        format!("{old}\n{last}"),
+      )?;
+      chats.prompt(&first, "hi", &[])?;
+      log_with(&chats, r#""type":"result""#)?;
+      chats.set_model(&first, "m2")?;
+      let rewound = chats.fork(&first, Some("b"))?;
+      let log = log_with(&chats, "old prompt")?;
+      assert!(!log.contains(r#""text":"last""#), "{log}");
+      // Also from one that isn't stored itself
+      let fork = chats.fork(&rewound, None)?;
+      let empty = chats.fork(&fork, Some("a"))?;
+      for prompt in ["die", "hi", "die", "hi"] {
+        let mut seen = chats.lock()?.log.len();
+        chats.prompt(&fork, prompt, &[])?;
+        let end = if prompt == "die" { "exited" } else { "result" };
+        while !chats.messages_from(&mut seen)?.contains(end) {}
+      }
+      chats.stop()?;
+      let args = fs::read_to_string(dir.path().join("args"))?;
+      assert!(
+        args.contains(&format!("permissions --session-id {empty} --model=m2")),
+        "{args}"
+      );
+      let runs: Vec<&str> = args
+        .lines()
+        .filter_map(|line| Some(line.split_once("--resume ")?.1))
+        .filter(|run| run.contains(&fork))
+        .collect();
+      let copy =
+        format!("{first} --resume-session-at a --fork-session --session-id {fork} --model=m2");
+      // A copy is only stored with its first answer
+      assert_eq!(runs, [&copy, &copy, &format!("{fork} --model=m2")]);
+      Ok(())
+    }
+
+    #[test]
+    fn stops_a_subagent_only_if_asked() -> anyhow::Result<()> {
+      let dir = tempfile::tempdir()?;
+      let chats = chats(dir.path())?;
+      let id = chats.create(None)?;
+      chats.close_subagent(&id, "t1", false)?;
+      chats.close_subagent(&id, "t2", true)?;
+      let log = log_with(&chats, "can't stop t2")?;
+      assert!(!log.contains("can't stop t1"), "{log}");
+      for task in ["t1", "t2"] {
+        assert!(log.contains(&format!(r#""task":"{task}""#)), "{log}");
+      }
+      chats.stop()
+    }
+
+    #[test]
     fn closes_and_replaces_chats() -> anyhow::Result<()> {
       let dir = tempfile::tempdir()?;
       let chats = chats(dir.path())?;
       let first = chats.create(None)?;
       let second = chats.create(None)?;
-      chats.prompt(&first, "hi")?;
+      chats.prompt(&first, "hi", &[])?;
       log_with(&chats, r#""type":"result""#)?;
       chats.close(&first)?;
       let log = chats.messages_from(&mut 0)?;
@@ -848,21 +1077,23 @@ done
         log.contains(r#""subtype":"closed""#) && !log.contains("whole"),
         "{log}"
       );
-      assert!(chats.prompt(&first, "hi").is_err());
+      assert!(chats.prompt(&first, "hi", &[]).is_err());
 
       let old = Uuid::new_v4().to_string();
       assert!(!chats.resume(&old, Some(&second))?);
-      assert!(chats.prompt(&second, "hi").is_ok());
+      assert!(chats.prompt(&second, "hi", &[]).is_ok());
       let history = dir.path().join("history");
       fs::create_dir(&history)?;
       let record = json!({"type": "user", "uuid": "a", "message": {"content": "old prompt"}});
       fs::write(history.join(format!("{old}.jsonl")), record.to_string())?;
       assert_eq!(chats.past()?.len(), 1);
       assert!(chats.resume(&old, Some(&second))?);
+      chats.open_subagent(&old, "t1")?;
+      log_with(&chats, r#""subtype":"subagent_opened""#)?;
       let log = log_with(&chats, "old prompt")?;
       assert!(log.contains(&format!(r#""replaces":"{second}""#)), "{log}");
-      assert!(chats.prompt(&second, "hi").is_err());
-      assert_eq!(chats.past()?.len(), 0);
+      assert!(chats.prompt(&second, "hi", &[]).is_err());
+      assert_eq!(chats.past()?.len(), 1);
       chats.stop()
     }
   }

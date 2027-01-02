@@ -155,7 +155,7 @@ fn handle(
      Content-Type: {}\r\n\
      Connection: close\r\n\
      Cache-Control: no-store\r\n\
-     Content-Security-Policy: default-src 'self'; img-src data:; frame-ancestors 'none'\r\n\
+     Content-Security-Policy: default-src 'self'; img-src 'self' data:; frame-ancestors 'none'\r\n\
      X-Content-Type-Options: nosniff\r\n",
     response.status, response.content_type,
   )?;

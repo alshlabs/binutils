@@ -2,12 +2,23 @@ import {
   Component, html, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
 } from '/vendor/htm-preact.js'
 import { claude, connect } from '/claude.js'
+import { imageUrl, readFile, tooLarge } from '/files.js'
 import { addText, EMPTY_LOG, shownEntries } from '/log.js'
 import { PreactRouter, useRouter, useRouteParams } from '/router.js'
 import { addToChats, outputTokens } from '/transcript.js'
 
 const PAST_SHOWN = 10
+// The title of a chat that starts without a text
+const ONLY_FILES = '(file)'
 const SPINNER = '·✢✳✶✻✽✻✶✳✢'
+// By the CSS `color-scheme`. The last character keeps the sun from being an emoji
+const THEMES = {
+  'light dark': { icon: '◐', name: 'as the system' },
+  light: { icon: '☀\uFE0E', name: 'light' },
+  dark: { icon: '☾', name: 'dark' },
+}
+const storedTheme = () => (localStorage.theme in THEMES ? localStorage.theme : 'light dark')
+document.documentElement.style.colorScheme = storedTheme()
 
 // `[{ id, transcript }]`, in the order they were started. Popovers are outside of `App`, so it isn't
 // its state
@@ -85,7 +96,7 @@ function App() {
   }
   // All chats are in the same folder
   const session = (active ?? chats[0])?.transcript.session ?? {}
-  const folder = session.cwd?.split(/[\\/]/).findLast(Boolean) ?? 'claude web'
+  const folder = folderName(session.cwd) ?? 'claude web'
   const working = chats.some((chat) => chat.transcript.working)
   useEffect(() => {
     document.title = working ? `✻ ${folder}` : folder
@@ -99,7 +110,7 @@ function App() {
       ${unknown && missing === job && html`<div class="missing">There is no chat ${job}</div>`}
       ${chats.map((chat) => html`
         <${Chat} key=${chat.id} id=${chat.id} transcript=${chat.transcript} active=${chat === active}
-          subagent=${chat === active ? subagent : undefined} open=${chats.length} onNew=${create} onClear=${clear} />`)}
+          subagent=${chat === active ? subagent : undefined} onNew=${create} onClear=${clear} />`)}
     </main>
   `
 }
@@ -118,8 +129,9 @@ function Tabs({ chats, selected, onNew, onClose }) {
   return html`
     <nav class="chats">
       <div ref=${view}>
-        ${chats.map(({ id, transcript: { rows, working } }) => {
-          const title = rows.find((row) => row.kind === 'prompt' && !row.parent)?.text ?? 'new chat'
+        ${chats.map(({ id, transcript: { session, rows, working } }) => {
+          const first = rows.find((row) => row.kind === 'prompt' && !row.parent)
+          const title = `${session.forked ? 'fork: ' : ''}${first ? first.text || ONLY_FILES : 'new chat'}`
           return html`
             <div key=${id} class=${`tab ${id === selected ? 'selected' : ''}`}>
               <a aria-current=${id === selected} title=${title} href=${`/${id}`}>${working && '✻ '}${title}</a>
@@ -128,43 +140,99 @@ function Tabs({ chats, selected, onNew, onClose }) {
         })}
       </div>
       <button onClick=${onNew}>+ new</button>
+      <${Theme} />
     </nav>
   `
 }
 
+function Theme() {
+  const [theme, setTheme] = useState(storedTheme)
+  const names = Object.keys(THEMES)
+  const next = names[(names.indexOf(theme) + 1) % names.length]
+  const onClick = () => {
+    localStorage.theme = next
+    document.documentElement.style.colorScheme = next
+    setTheme(next)
+  }
+  const title = `Colors: ${THEMES[theme].name}. Click for ${THEMES[next].name}`
+  return html`<button class="corner" title=${title} aria-label=${title} onClick=${onClick}>${THEMES[theme].icon}</button>`
+}
+
 const AGENT_MARKS = { running: '✻ ', completed: '' }
 
-function Agents({ chat, agents, selected }) {
+function Agents({ chat, agents, selected, onClose }) {
   const view = useSelectedInView(selected)
   return html`
     <nav class="agents">
       <div ref=${view}>
         <a class=${selected ? '' : 'selected'} aria-current=${!selected} href=${`/${chat}`}>main</a>
-        ${agents.map(({ task, type, description, activity, status }) => html`
-          <a key=${task} class=${task === selected ? 'selected' : ''} aria-current=${task === selected}
-            title=${`${type}: ${description}\n${status === 'running' ? activity : status}`} href=${`/${chat}/${task}`}>
-            ${AGENT_MARKS[status] ?? '✗ '}${type}: ${description}
-          </a>`)}
+        ${agents.map((agent) => {
+          const { task, type, description, activity, status } = agent
+          return html`
+            <div key=${task} class=${`tab ${status} ${task === selected ? 'selected' : ''}`}>
+              <a aria-current=${task === selected} title=${`${type}: ${description}\n${status === 'running' ? activity : status}`}
+                href=${`/${chat}/${task}`}>${AGENT_MARKS[status] ?? '✗ '}${type}: ${description}</a>
+              <button title="Close this subagent" aria-label="Close" onClick=${() => onClose(agent)}>×</button>
+            </div>`
+        })}
       </div>
+      <a class=${`corner history ${selected === HISTORY ? 'selected' : ''}`} aria-current=${selected === HISTORY} href=${`/${chat}/${HISTORY}`}
+        title="All subagents of this chat" aria-label="All subagents of this chat">↺</a>
     </nav>
   `
 }
 
+// In the address in the place of a subagent
+const HISTORY = 'history'
+
+/** All subagents of a chat, newest first. The address of a closed one opens its tab again. */
+function AgentHistory({ chat, agents }) {
+  return html`
+    <div class="log shown">
+      <b class="past">Subagents</b>
+      <div class="resume" onKeyDown=${moveFocus}>
+        ${agents.toReversed().map(({ task, time, type, description, status }) => html`
+          <a key=${task} href=${`/${chat}/${task}`} title=${`${description}\n${new Date(time).toLocaleString()}\n${status}`}>
+            <span>${age((Date.now() - time) / 1000)}</span><span>${AGENT_MARKS[status] ?? '✗ '}${description}</span><span>${type}</span>
+          </a>`)}
+      </div>
+    </div>
+  `
+}
+
 /** `subagent` is the one whose conversation is shown. */
-function Chat({ id, transcript, active, subagent, open, onNew, onClear }) {
+function Chat({ id, transcript, active, subagent, onNew, onClear }) {
   const router = useRouter()
   const models = router.href({ popover: 'model' })
   const [expand, setExpand] = useState(false)
-  const { session, rows, agents, queued, working, startedAt, seconds, context } = transcript
+  const { session, rows, queued, working, startedAt, seconds, context, suggestion } = transcript
 
+  const agents = transcript.agents.filter(({ closed }) => !closed)
+  const onSubagent = agents.some(({ task }) => task === subagent)
+  const onHistory = subagent === HISTORY
+  const shownAgent = transcript.agents.find(({ task }) => task === subagent)
+  useEffect(() => {
+    // Only on arrival, as another browser window can close it while it is shown here
+    if (shownAgent?.closed) claude.openSubagent(id, subagent)
+  }, [subagent, !shownAgent])
+  const closeAgent = async ({ task, calls, status }) => {
+    const running = status === 'running'
+    // Claude Code can only stop its own subagents
+    const warning = calls
+      ? 'Pi is still working. Closing the tab does not stop it. Close it anyway?'
+      : 'This subagent is still working. Stop it and close its tab?'
+    if (running && !confirm(warning)) return
+    if (task === subagent) await navigation.navigate(`/${id}`, { history: 'replace' }).finished
+    claude.closeSubagent(id, task, running && !calls)
+  }
   const interrupt = () => claude.interrupt(id)
   const prompts = useMemo(
-    () => rows.filter((row) => row.kind === 'prompt' && !row.parent).map((row) => row.text),
+    () => rows.filter((row) => row.kind === 'prompt' && !row.parent && row.text).map((row) => row.text),
     [rows],
   )
-  const commands = useMemo(() => [...session.commands, RESUME], [session.commands])
+  const commands = useMemo(() => [...session.commands, RESUME, FORK, REWIND], [session.commands])
   const empty = !rows.length && !queued.length
-  const send = (text) => {
+  const send = async (text, files) => {
     if (text.trim() === '/model') {
       navigation.navigate(models)
       return
@@ -174,24 +242,41 @@ function Chat({ id, transcript, active, subagent, open, onNew, onClear }) {
       if (!empty) onNew()
       return
     }
+    if (text.trim() === '/rewind') {
+      if (rows.some(canRewind)) navigation.navigate(router.href({ popover: 'rewind' }))
+      return
+    }
+    if (text.trim() === '/fork') {
+      if (empty) return
+      // The last turn would be cut off
+      if (working) {
+        alert('Claude is still working. Fork the chat when it is done, or press Esc to interrupt it.')
+        return false
+      }
+      const fork = await claude.fork(id)
+      if (!fork) return false
+      navigation.navigate(`/${fork}`)
+      return
+    }
     // Claude Code would go on under another id, which no address leads to
     if (/^\/(clear|new|reset)(\s|$)/.test(text)) {
       if (!empty) onClear(id)
       return
     }
     if (subagent) navigation.navigate(`/${id}`)
-    return claude.send(id, text)
+    return claude.send(id, text, files)
   }
   const percent = session.window && context && ` (${Math.round((context / session.window) * 100)}%)`
   return html`
-    <section class=${active ? 'active' : ''}>
-      ${agents.length > 0 && html`<${Agents} chat=${id} agents=${agents} selected=${subagent} />`}
+    <section class=${`${active ? 'active' : ''} ${onSubagent || onHistory ? 'subagent' : ''}`}>
+      ${transcript.agents.length > 0 && html`<${Agents} chat=${id} agents=${agents} selected=${subagent} onClose=${closeAgent} />`}
       <div class="logs">
-        ${subagent && !agents.some(({ task }) => task === subagent) && html`
+        ${onHistory && html`<${AgentHistory} chat=${id} agents=${transcript.agents} />`}
+        ${subagent && !onSubagent && !onHistory && html`
           <div class="missing">There is no subagent ${subagent} in this chat</div>`}
         <${Conversation} key="main" all=${rows} shown=${!subagent} queued=${queued} cwd=${session.cwd} expand=${expand}>
           ${!rows.length && html`<div class="hint">Claude works in ${session.cwd} without asking for permission. Type / for commands.</div>`}
-          ${empty && html`<${Resume} chat=${id} open=${open} />`}
+          ${empty && html`<${Resume} chat=${id} active=${active} />`}
         <//>
         ${agents.map((agent) => (agent.calls
           ? html`<${PiConversation} key=${agent.id} agent=${agent} shown=${agent.task === subagent} cwd=${session.cwd} expand=${expand} />`
@@ -199,11 +284,11 @@ function Chat({ id, transcript, active, subagent, open, onNew, onClear }) {
               cwd=${session.cwd} expand=${expand} />`))}
       </div>
       ${working && html`<${Working} tokens=${outputTokens(transcript)} onInterrupt=${interrupt} />`}
-      <${Prompt} prompts=${prompts} commands=${commands} working=${working} active=${active}
+      <${Prompt} chat=${id} prompts=${prompts} suggestion=${suggestion} commands=${commands} working=${working} active=${active} hidden=${onSubagent || onHistory}
         onSend=${send} onInterrupt=${interrupt} />
       <footer>
-        <label><input type="checkbox" checked=${expand} onChange=${(event) => setExpand(event.target.checked)} /> expand</label>
-        <span class="folder" title=${session.cwd}>${session.cwd} <b>${session.branch}</b></span>
+        <input type="checkbox" title="Expand" aria-label="Expand" checked=${expand} onChange=${(event) => setExpand(event.target.checked)} />
+        <span class="folder" title=${session.cwd}>${folderName(session.cwd)} <b>${session.branch}</b></span>
         <a href=${models} title="Change the model">${session.model}</a>
         <span><span class="note">${working ? html`<${Timer} startedAt=${startedAt} />` : seconds !== undefined && duration(seconds)}</span> ${context && thousands(context)}${percent}</span>
       </footer>
@@ -213,6 +298,8 @@ function Chat({ id, transcript, active, subagent, open, onNew, onClear }) {
 
 const NONE = []
 const RESUME = { name: 'resume', description: 'Continue an older conversation' }
+const FORK = { name: 'fork', description: 'Continue a copy of this conversation in a new tab' }
+const REWIND = { name: 'rewind', description: 'Go back to before a prompt, in a new tab' }
 
 /** The conversation with Claude, or `of` a subagent. */
 function Conversation({ all, of, ...props }) {
@@ -292,14 +379,14 @@ function piRow(entry, key, calls) {
   return piRows.get(entry)
 }
 
-function newPiRow({ time: at, kind, tool, text }, key, calls) {
+function newPiRow({ time: at, kind, tool, text, output = '' }, key, calls) {
   const row = { key, time: Date.parse(at), kind: 'note', text }
   if (kind === 'info' && text.startsWith('tokens: ')) return
   if (kind === 'start') {
     const prompt = calls.find(({ id }) => text.endsWith(` for ${id}`))?.prompt
     return prompt ? { ...row, kind: 'prompt', text: prompt } : row
   }
-  if (kind === 'tool') return { ...row, kind, name: tool, input: { command: text }, result: { text: '' } }
+  if (kind === 'tool') return { ...row, kind, name: tool, input: { command: text }, result: { text: output } }
   return ['text', 'thinking', 'error'].includes(kind) ? { ...row, kind } : row
 }
 
@@ -331,32 +418,34 @@ function Log({ rows, shown, queued, cwd, expand, children }) {
   }
 
   return html`
-    <div class=${`log ${shown ? 'shown' : ''}`} ref=${view} onScroll=${onScroll}>
+    <div class=${`log ${shown ? 'shown' : ''}`} ref=${view} onScroll=${onScroll} onLoadCapture=${() => follow.current && toEnd()}>
       ${children}
       ${rows.map((row) => html`<${Row} key=${row.key} row=${row} cwd=${cwd} expand=${expand} />`)}
-      ${queued.map(({ uuid, text }) => html`
+      ${queued.map(({ uuid, text, files }) => html`
         <div key=${uuid} class="row prompt queued">
-          <span>></span><div class="body text">${text}</div><time>queued</time>
+          <span class="name">User</span><div class="body text">${text}<${Files} files=${files} /></div><time>queued</time>
         </div>`)}
     </div>
   `
 }
 
-/** The older conversations of this folder. One that is chosen takes the place of the empty chat. */
-function Resume({ chat, open }) {
+/** The conversations of this folder. One that isn't open yet takes the place of the empty chat. */
+function Resume({ chat, active }) {
   const [past, setPast] = useState([])
   const [error, setError] = useState()
   const [all, setAll] = useState(false)
   useEffect(() => {
-    claude.past().then(setPast, ({ message }) => setError(message))
-    // A chat that is opened leaves the list, and one that is closed joins it
-  }, [open])
+    // Again each time, as the other chats go on
+    if (active) claude.past().then(setPast, ({ message }) => setError(message))
+  }, [active])
   if (error) return html`<div class="error">The older conversations can't be listed: ${error}</div>`
   if (!past.length) return null
 
   const onClick = async (event, id) => {
     // Those open it in another browser tab
     if (event.ctrlKey || event.metaKey || event.shiftKey) return
+    // The link leads to its tab
+    if (chats.some((chat) => chat.id === id)) return
     event.preventDefault()
     if (await claude.resume(id, chat)) replaceShown(id)
   }
@@ -365,7 +454,7 @@ function Resume({ chat, open }) {
     <div class="resume" onKeyDown=${moveFocus}>
       ${past.slice(0, all ? undefined : PAST_SHOWN).map(({ id, time, title, branch, context }) => html`
         <a key=${id} href=${`/${id}`} title=${`${title}\n${new Date(time).toLocaleString()}`} onClick=${(event) => onClick(event, id)}>
-          <span>${age((Date.now() - time) / 1000)}</span><span>${title}</span><span>${branch}</span><span>${context && thousands(context)}</span>
+          <span>${age((Date.now() - time) / 1000)}</span><span>${title || ONLY_FILES}</span><span>${branch}</span><span>${context && thousands(context)}</span>
         </a>`)}
       ${!all && past.length > PAST_SHOWN && html`<button onClick=${() => setAll(true)}>… ${past.length - PAST_SHOWN} more</button>`}
     </div>
@@ -386,6 +475,58 @@ function focusPrompt() {
   document.querySelector('section.active textarea')?.focus()
 }
 
+/** Closes the popover with Escape, and then goes back to the prompt. */
+function useEscape(router) {
+  useEffect(() => {
+    // Before the chat, where Escape interrupts
+    const onKey = (event) => {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      router.closeOutlet('popover')
+    }
+    addEventListener('keydown', onKey, { capture: true })
+    return () => {
+      removeEventListener('keydown', onKey, { capture: true })
+      focusPrompt()
+    }
+  }, [])
+}
+
+const canRewind = (row) => row.kind === 'prompt' && row.uuid
+// The prompts for the boxes of chats that were rewound, by chat
+const drafts = new Map()
+
+/** The popover that lists the prompts of the chat, newest first. */
+function Rewind() {
+  const router = useRouter()
+  const { job } = router.params
+  const rows = useChats().find((chat) => chat.id === job)?.transcript.rows ?? []
+  const prompts = rows.filter(canRewind).reverse()
+  const list = useRef()
+  useEffect(() => {
+    list.current.querySelector('button')?.focus()
+  }, [!prompts.length])
+  useEscape(router)
+
+  const choose = async ({ uuid, text, files }) => {
+    const fork = await claude.fork(job, uuid)
+    if (!fork) return
+    drafts.set(fork, { text, files: files ?? [] })
+    navigation.navigate(`/${fork}`)
+  }
+  return html`
+    <div class="menu rewind" ref=${list}>
+      <div>Go back to before a prompt, in a new tab. Files stay as they are.</div>
+      <div onKeyDown=${moveFocus}>
+        ${prompts.map((row) => html`
+          <button key=${row.uuid} title=${row.text} onClick=${() => choose(row)}>
+            <span>${age((Date.now() - row.time) / 1000)}</span><span>${row.text || ONLY_FILES}</span>
+          </button>`)}
+      </div>
+    </div>
+  `
+}
+
 /** The popover that changes the model of the chat. */
 function Models() {
   const router = useRouter()
@@ -402,19 +543,7 @@ function Models() {
     const row = all ? list.current.children[recent.length] : list.current.querySelector('.current')
     row?.focus()
   }, [all, models])
-  useEffect(() => {
-    // Before the chat, where Escape interrupts
-    const onKey = (event) => {
-      if (event.key !== 'Escape') return
-      event.stopPropagation()
-      router.closeOutlet('popover')
-    }
-    addEventListener('keydown', onKey, { capture: true })
-    return () => {
-      removeEventListener('keydown', onKey, { capture: true })
-      focusPrompt()
-    }
-  }, [])
+  useEscape(router)
 
   const choose = (value) => {
     claude.setModel(job, value)
@@ -448,7 +577,7 @@ class Row extends Component {
     const state = row.kind === 'tool' && (row.result ? row.result.failed && 'failed' : 'pending')
     return html`
       <div class=${`row ${row.kind} ${state || ''}`}>
-        ${row.kind === 'prompt' && html`<span>></span>`}
+        ${!FOLDS.includes(row.kind) && html`<span class="name">${NAMES[row.kind]}</span>`}
         <${BODIES[row.kind] ?? Text} row=${row} cwd=${cwd} expand=${expand} />
         <time title=${at.toLocaleString()}>${at.toLocaleTimeString('en-GB')}</time>
       </div>
@@ -457,9 +586,33 @@ class Row extends Component {
 }
 
 const BODIES = { text: Answer, thinking: Thinking, tool: Tool }
+const FOLDS = ['thinking', 'tool']
+const NAMES = { prompt: 'User', text: 'Agent' }
+const TOOLS = { Edit: 'Update', Agent: 'Subagent' }
 
 function Text({ row }) {
-  return html`<div class=${`body text ${row.kind === 'interrupted' ? 'error' : ''}`}>${row.text}</div>`
+  return html`<div class=${`body text ${row.kind === 'interrupted' ? 'error' : ''}`}>${row.text}<${Files} files=${row.files} /></div>`
+}
+
+function Files({ files }) {
+  if (!files?.length) return null
+  return html`<div class="files">${files.map((file, key) => html`<${File} key=${key} file=${file} />`)}</div>`
+}
+
+/** A file that a click shows as a whole, and back. */
+function File({ file }) {
+  const [large, setLarge] = useState(false)
+  return html`
+    <button class=${large ? 'large' : ''} title=${file.title} aria-expanded=${large} onClick=${() => setLarge(!large)}>
+      <${Preview} file=${file} whole=${large} />
+    </button>`
+}
+
+function Preview({ file, whole }) {
+  const url = imageUrl(file)
+  if (url) return html`<img src=${url} alt=${file.title ?? 'Image'} />`
+  const { title, source: { data } } = file
+  return html`<pre><b>${title}</b>${whole ? data : data.slice(0, 300)}</pre>`
 }
 
 /** The text as Claude wrote it, with its code and bold styled but their marks kept. */
@@ -478,24 +631,24 @@ function inline(text) {
   })
 }
 
-/** One line that opens, with the names of all rows in a column. */
+/** One line that opens, with its name in the column of names. */
 function Fold({ name, preview, expand, children }) {
   return html`
     <details class="body" open=${expand}>
-      <summary><span class="name">${name}</span><span class="preview">  ${preview.slice(0, 500).replace(/\s+/g, ' ')}</span></summary>
-      ${children}
+      <summary><span class="name" title=${name}>${name.replace(/^mcp__(.+?)__/, '$1:')}</span><span class="preview">${preview.slice(0, 500).replace(/\s+/g, ' ')}</span></summary>
+      <div class="opened">${children}</div>
     </details>
   `
 }
 
 function Thinking({ row: { text }, expand }) {
-  return html`<${Fold} name="thinking" preview=${text} expand=${expand}><div class="text">${text}</div><//>`
+  return html`<${Fold} name="Thinking" preview=${text} expand=${expand}><div class="text">${text}</div><//>`
 }
 
 function Tool({ row: { name, input, result }, cwd, expand }) {
   const shown = argument(input, cwd)
   return html`
-    <${Fold} name=${name === 'Edit' ? 'Update' : name} preview=${shown} expand=${expand}>
+    <${Fold} name=${TOOLS[name] ?? name} preview=${shown} expand=${expand}>
       <div class="text">${shown}</div>
       <${Result} input=${input} result=${result} />
     <//>
@@ -568,11 +721,13 @@ function Working({ tokens, onInterrupt }) {
   `
 }
 
-function Prompt({ prompts, commands, working, active, onSend, onInterrupt }) {
+function Prompt({ chat, prompts, suggestion, commands, working, active, hidden, onSend, onInterrupt }) {
   const [text, setText] = useState('')
-  const [height, setHeight] = useState()
   const [selected, setSelected] = useState(0)
   const [closed, setClosed] = useState(false)
+  const [full, setFull] = useState(false)
+  const [files, setFiles] = useState([])
+  const picker = useRef()
   // How many prompts back the box shows, and what was typed before
   const history = useRef({ back: 0, draft: '' })
   const box = useRef()
@@ -586,15 +741,24 @@ function Prompt({ prompts, commands, working, active, onSend, onInterrupt }) {
   useLayoutEffect(() => {
     const { style } = box.current
     style.height = 'auto'
-    style.height = height === undefined ? `${box.current.scrollHeight}px` : `${height}px`
+    style.height = full ? '' : `${box.current.scrollHeight}px`
     if (caret.current !== undefined) box.current.setSelectionRange(caret.current, caret.current)
     caret.current = undefined
-  }, [text, height])
+  }, [text, hidden, full])
   useLayoutEffect(() => {
     if (active) popovers.current.append(popover)
   }, [active])
   useEffect(() => {
-    if (active) box.current.focus()
+    // The list of models can be open from the start, by its address
+    if (active && !popover.contains(document.activeElement)) box.current.focus()
+  }, [active, hidden])
+  useEffect(() => {
+    const draft = active && drafts.get(chat)
+    if (!draft) return
+    drafts.delete(chat)
+    setText(draft.text)
+    setFiles(draft.files)
+    setClosed(true)
   }, [active])
   useEffect(() => {
     list.current?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' })
@@ -612,17 +776,62 @@ function Prompt({ prompts, commands, working, active, onSend, onInterrupt }) {
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
   })
+  useEffect(() => {
+    if (!active) return
+    const onPaste = (event) => {
+      const { files, types } = event.clipboardData
+      // Office programs add an image of the text
+      const isText = types.includes('text/plain') && types.includes('text/html')
+      if (hidden || !files.length || isText) return
+      event.preventDefault()
+      addFiles([...files])
+    }
+    const onDrag = (event) => {
+      if (!event.dataTransfer.types.includes('Files')) return
+      // The browser would open the file instead of the page
+      event.preventDefault()
+      if (event.type === 'drop' && !hidden) addFiles([...event.dataTransfer.files])
+    }
+    addEventListener('paste', onPaste)
+    addEventListener('dragover', onDrag)
+    addEventListener('drop', onDrag)
+    return () => {
+      removeEventListener('paste', onPaste)
+      removeEventListener('dragover', onDrag)
+      removeEventListener('drop', onDrag)
+    }
+  }, [active, hidden])
 
+  const addFiles = async (added) => {
+    for (const file of added) {
+      try {
+        const read = await readFile(file)
+        setFiles((files) => [...files, read])
+      } catch (error) {
+        alert(error.message)
+      }
+    }
+    box.current.focus()
+  }
   const change = (text) => {
     setText(text)
     setSelected(0)
     setClosed(false)
   }
   const send = async (text) => {
-    if (!text.trim()) return
+    if (!text.trim() && !files.length) return
+    if (tooLarge(files)) {
+      alert('These files are too large for one prompt. Remove some of them.')
+      return
+    }
     history.current = { back: 0, draft: '' }
     change('')
-    if (await onSend(text) === false) change(text)
+    setFull(false)
+    setFiles([])
+    if (await onSend(text, files) === false) {
+      change(text)
+      setFiles(files)
+    }
   }
   const complete = (name) => {
     change(`/${name} `)
@@ -657,6 +866,8 @@ function Prompt({ prompts, commands, working, active, onSend, onInterrupt }) {
       setSelected((selected + (key === 'ArrowUp' ? menu.length - 1 : 1)) % menu.length)
     } else if (menu.length && key === 'Tab') {
       complete(menu[selected].name)
+    } else if (suggestion && !text && !shiftKey && (key === 'Tab' || key === 'ArrowRight')) {
+      change(suggestion)
     } else if (key === 'Enter' && !shiftKey) {
       send(menu.length ? `/${menu[selected].name}` : text)
     } else if (key === 'ArrowUp' && !shiftKey) {
@@ -668,17 +879,9 @@ function Prompt({ prompts, commands, working, active, onSend, onInterrupt }) {
     }
     if (handled) event.preventDefault()
   }
-  const onDrag = (event) => {
-    if (!event.target.hasPointerCapture(event.pointerId)) return
-    const bottom = box.current.getBoundingClientRect().bottom
-    setHeight(Math.max(bottom - event.clientY - 10, 18))
-  }
 
   return html`
-    <div class="divider" title="Drag to resize, double-click to reset"
-      onPointerDown=${(event) => event.target.setPointerCapture(event.pointerId)}
-      onPointerMove=${onDrag}
-      onDblClick=${() => setHeight(undefined)} />
+    <div class="divider" />
     ${menu.length > 0 && html`
       <div class="menu" ref=${list}>
         ${menu.map(({ name, description }, at) => html`
@@ -687,10 +890,24 @@ function Prompt({ prompts, commands, working, active, onSend, onInterrupt }) {
           </button>`)}
       </div>`}
     <div ref=${popovers} />
-    <div class="box">
+    ${files.length > 0 && html`
+      <div class="files attached">
+        ${files.map((file) => html`
+          <div key=${file} title=${file.title}>
+            <${Preview} file=${file} />
+            <button title="Remove this file" aria-label="Remove this file"
+              onClick=${() => { setFiles(files.filter((other) => other !== file)); box.current.focus() }}>×</button>
+          </div>`)}
+      </div>`}
+    <div class=${full ? 'box full' : 'box'}>
       <span>></span>
-      <textarea ref=${box} rows="1" aria-label="Prompt" spellcheck=${false} value=${text}
+      <textarea ref=${box} rows="1" aria-label="Prompt" placeholder=${suggestion ?? ''} value=${text}
         onInput=${(event) => change(event.target.value)} onKeyDown=${onKeyDown} />
+      <input type="file" multiple hidden ref=${picker}
+        onChange=${({ target }) => { addFiles([...target.files]); target.value = '' }} />
+      <button title="Add images or text files, also by pasting or dropping them" aria-label="Add files" onClick=${() => picker.current.click()}>+</button>
+      <button title=${full ? 'Shrink' : 'Expand'} aria-label="Expand the prompt" aria-expanded=${full}
+        onClick=${() => { setFull(!full); box.current.focus() }}>${full ? '▾' : '▴'}</button>
     </div>
   `
 }
@@ -702,6 +919,10 @@ function oneLine(box) {
   const one = box.scrollHeight < 2 * parseFloat(getComputedStyle(box).lineHeight)
   box.style.height = height
   return one
+}
+
+function folderName(path) {
+  return path?.split(/[\\/]/).findLast(Boolean)
 }
 
 function duration(seconds) {
@@ -716,5 +937,7 @@ function thousands(count) {
 const router = new PreactRouter({ root: document.body })
 // The same component for all, so that it keeps its state
 for (const path of ['/:job', '/:job/:subagent', '/*']) router.path(path, ({ mount }) => mount(App))
-router.outlet('popover', { root: popover, default: true }).path('/model', ({ mount }) => mount(Models))
+const popovers = router.outlet('popover', { root: popover, default: true })
+popovers.path('/model', ({ mount }) => mount(Models))
+popovers.path('/rewind', ({ mount }) => mount(Rewind))
 router.bootstrap()
