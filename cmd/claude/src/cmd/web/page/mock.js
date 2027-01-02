@@ -17,6 +17,7 @@ const SESSION = {
     { name: 'cost', description: 'Show what this session cost' },
     { name: 'init', description: 'Write a CLAUDE.md for this codebase' },
     { name: 'model', description: 'Change the model' },
+    { name: 'resume', description: 'Continue an older conversation' },
     { name: 'security-review', description: 'Review the current diff for security problems' },
     { name: 'simplify', description: 'Simplify the changed code' },
   ],
@@ -25,7 +26,7 @@ const SESSION = {
 let nextId = 0
 const id = (prefix) => `${prefix}_${nextId++}`
 
-const started = () => ({ type: 'web', subtype: 'started', session: SESSION })
+const started = (replaces) => ({ type: 'web', subtype: 'started', session: SESSION, replaces })
 const queued = (prompts) => ({ type: 'web', subtype: 'queued', prompts })
 const prompt = (text) => ({ type: 'user', message: { role: 'user', content: text } })
 const assistant = (block, parent = null, messageId = id('msg')) => ({
@@ -153,8 +154,8 @@ function long() {
   return messages
 }
 
-/** One chat, which starts with the messages of `past`. */
-function startChat(chat, past, onMessages) {
+/** One chat, which starts with the messages of `past`, the last of them at `end`. */
+function startChat(chat, past, onMessages, replaces, end = Date.now()) {
   const waiting = []
   let turn
   const emit = (...messages) => {
@@ -259,9 +260,9 @@ function startChat(chat, past, onMessages) {
     }
   }
 
-  const from = Date.now() - past.length * 3000
+  const from = end - past.length * 3000
   onMessages([
-    { chat, time: from, message: started() },
+    { chat, time: from, message: started(replaces) },
     ...past.map((message, at) => ({ chat, time: from + at * 3000, message })),
   ])
   return { run, send, interrupt: () => turn?.abort() }
@@ -275,6 +276,26 @@ const crash = () => [
   { type: 'web', subtype: 'exited', error: 'Claude Code exited with status 1. The next prompt starts it again.\nError: out of memory' },
 ]
 const short = (question) => [prompt(question), say('Done.'), result()]
+
+const HOUR = 3600 * 1000
+/** Older conversations, newest first. */
+const PAST = [
+  ['fix the port increment on macOS', 2, 'main', 41200],
+  ['review the self-update crate', 26, 'feat/self-update', 12400],
+  ['why does pi drop the last line of the log when a run ends while it is being followed', 71, 'main', 88100],
+  ['add a test for archive paths', 75, 'main', 9300],
+  ['update the Node.js version of dsh', 98, 'main', 15800],
+  ['what does platform_exec do on Windows?', 99, 'main', 7100],
+  ['split the readme of pi', 120, 'pi-docs', 33000],
+  ['find unused dependencies', 145, 'main', 52600],
+  ['make rrm refuse to delete a mount', 170, 'rrm-mounts', 61900],
+  ['explain the release workflow', 193, 'main', 18200],
+  ['rename the musl builds', 220, 'chore/musl', 24700],
+  ['speed up cargo xfmt', 260, 'main', 47500],
+  ['try another JSON parser', 300, 'main', 110300],
+].map(([title, hours, branch, context], at) => ({
+  id: `5e55${String(at).padStart(4, '0')}-0c1a-4d7e-9b2f-3a6d8e1f0b42`, title, time: Date.now() - hours * HOUR, branch, context,
+}))
 
 /** Calls `onMessages` with lists of `{ chat, time, message }`, now and whenever there are new ones. */
 export function connect(onMessages) {
@@ -310,7 +331,19 @@ export function connect(onMessages) {
     })
   }
   return {
-    create: () => create(),
+    create: async () => create(),
+    past: async () => PAST.filter(({ id }) => !chats.has(id)),
+    /** Opens an older conversation, in the place of the chat `replaces`. Returns whether it exists. */
+    resume: async (chat, replaces) => {
+      const conversation = PAST.find(({ id }) => id === chat)
+      if (conversation && !chats.has(chat)) {
+        const { title, time } = conversation
+        const messages = [prompt(title), ...read('README.md', 30), say('This is an older conversation. Your next prompt continues it.'), result()]
+        chats.delete(replaces)
+        chats.set(chat, startChat(chat, messages, onMessages, replaces, time))
+      }
+      return Boolean(conversation)
+    },
     send: (chat, text) => chats.get(chat).send(text),
     interrupt: (chat) => chats.get(chat).interrupt(),
   }

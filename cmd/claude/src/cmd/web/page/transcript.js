@@ -19,12 +19,16 @@ const EMPTY_TRANSCRIPT = {
   stream: { blocks: {}, characters: 0 },
 }
 
-/** Adds `[{ chat, time, message }]` to `[{ id, transcript }]`, each to its own chat or a new one. */
+/**
+ * Adds `[{ chat, time, message }]` to `[{ id, transcript }]`, each to its own chat or a new one.
+ * `started` can name a chat that the new one takes the place of.
+ */
 export function addToChats(chats, messages) {
   const next = [...chats]
   for (const [id, added] of Map.groupBy(messages, ({ chat }) => chat)) {
-    const at = next.findIndex((chat) => chat.id === id)
-    const transcript = addMessages(next[at]?.transcript ?? EMPTY_TRANSCRIPT, added)
+    const own = next.findIndex((chat) => chat.id === id)
+    const at = own === -1 ? next.findIndex((chat) => chat.id === added[0].message.replaces) : own
+    const transcript = addMessages(next[own]?.transcript ?? EMPTY_TRANSCRIPT, added)
     next.splice(at === -1 ? next.length : at, 1, { id, transcript })
   }
   return next

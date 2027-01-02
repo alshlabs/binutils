@@ -20,6 +20,17 @@ header { flex: none; display: flex; gap: 3ch; padding: 1px 8px; border-bottom: 1
 header > :nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
 header > :last-child { margin-left: auto; }
 
+.past { display: block; margin: 1.4em -8px 0; padding: 0 8px; border-bottom: 1px solid; }
+.resume { margin: 0 -8px; }
+.resume a { display: flex; gap: 2ch; padding: 1px 8px; text-decoration: none; outline: 0; }
+.resume a:hover { background: light-dark(#ddd, #333); }
+.resume a:focus { background: Highlight; color: HighlightText; }
+.resume span { flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.resume span:nth-child(1) { width: 8ch; }
+.resume span:nth-child(2) { flex: 1; }
+.resume span:nth-child(3) { width: 18ch; }
+.resume span:nth-child(4) { width: 5ch; text-align: right; }
+.resume button { padding: 1px 8px; }
 .missing { padding: 4px 8px; }
 .logs { flex: 1; min-height: 0; position: relative; }
 .log { position: absolute; inset: 0; overflow: auto; padding: 4px 8px; visibility: hidden; }
@@ -59,5 +70,5 @@ footer { flex: none; display: flex; flex-wrap: wrap; justify-content: space-betw
 footer input { margin: 0; vertical-align: middle; }
 
 @media (max-width: 600px) {
-  .row time { display: none; }
+  .row time, .resume span:nth-child(3) { display: none; }
 }
