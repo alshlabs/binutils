@@ -97,7 +97,7 @@ Running sessions come first, and both parts are sorted by ID. An ID starts with 
 `--tail` and `--tail-raw` print the log so far, and exit when the session's run ends. `--tail` has no colors if its output isn't a terminal or `NO_COLOR` is set. It removes control characters; `--tail-raw` doesn't. The log holds what started the run, its settings, tool calls, text and thinking as Pi writes them, and how the run ended, with times in UTC:
 
 ```text
-2027-01-01T03:05:12Z started by claude-code (pid 1049)
+2027-01-01T03:05:12Z started by claude-code (pid 1049) for toolu_01N1Lb2UucrGQq5wBtLmgX4T
 2027-01-01T03:05:12Z model=prospecta/deepseek-flash thinking=default read_only=false cwd=/home/me/binutils
 2027-01-01T03:05:13Z [thinking] I should read the brief first
 2027-01-01T03:05:16Z bash: cat brief.md
@@ -112,7 +112,7 @@ Running sessions come first, and both parts are sorted by ID. An ID starts with 
 2027-01-01T03:09:40Z done
 ```
 
-`thinking` is the level that was asked for, or `default` if none was.
+The ID after `for` is that of the tool call in Claude Code, by which [`claude web`](../claude/README.md#web-page) finds the session. `thinking` is the level that was asked for, or `default` if none was.
 
 After a response, and at most every 10 seconds, `tokens` shows what the run used so far: output tokens with thinking, the time from each request to the end of its response, and the speed from both. `context` is the current size of the context and the model's limit. Every run that got a response ends with a summary; its `overall` speed includes the time of tools.
 

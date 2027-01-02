@@ -2,6 +2,8 @@ use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::io;
+use std::io::BufRead;
+use std::io::BufReader;
 use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
@@ -13,9 +15,15 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use anyhow::Context;
+use platform_http::Response;
+use platform_http::TEXT;
 
 use crate::session::lock_session;
 
+/// A script for web pages that parses logs.
+pub const LOG_JS: &str = include_str!("log.js");
+
+const MAX_LOG_PART: u64 = 1024 * 1024;
 const MAX_LOG_AGE: Duration = Duration::from_hours(7 * 24);
 
 /// What an agent streams.
@@ -47,6 +55,72 @@ pub fn run_dir(name: &str) -> anyhow::Result<PathBuf> {
 #[must_use]
 pub fn log_path(session_dir: &Path) -> PathBuf {
   session_dir.join("log")
+}
+
+/// The log of the session that an MCP client created with the tool call `call`.
+pub fn find_log(
+  sessions_dir: &Path,
+  call: &str,
+) -> anyhow::Result<Option<PathBuf>> {
+  let entries = match fs::read_dir(sessions_dir) {
+    Ok(entries) => entries,
+    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+    Err(error) => {
+      return Err(error).with_context(|| format!("read {}", sessions_dir.display()));
+    }
+  };
+  let end = format!(" for {call}\n");
+  for entry in entries {
+    let entry = entry.with_context(|| format!("read {}", sessions_dir.display()))?;
+    let path = log_path(&entry.path());
+    let log = match File::open(&path) {
+      Ok(log) => log,
+      Err(error)
+        if matches!(
+          error.kind(),
+          io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        ) =>
+      {
+        continue;
+      }
+      Err(error) => return Err(error).with_context(|| format!("open {}", path.display())),
+    };
+    let mut first = Vec::new();
+    BufReader::new(log)
+      .read_until(b'\n', &mut first)
+      .with_context(|| format!("read {}", path.display()))?;
+    if first.ends_with(end.as_bytes()) {
+      return Ok(Some(path));
+    }
+  }
+  Ok(None)
+}
+
+/// Answers a browser with the log from a position on, which is empty at its end.
+pub fn log_response(
+  path: &Path,
+  from: u64,
+) -> anyhow::Result<Response> {
+  let mut log = match File::open(path) {
+    Ok(log) => log,
+    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+      let message = "This session has no log; logs are deleted after 7 days";
+      return Ok(Response::error("404 Not Found", message));
+    }
+    Err(error) => return Err(error).with_context(|| format!("open {}", path.display())),
+  };
+  if from > log.metadata()?.len() {
+    return Ok(Response::error(
+      "416 Range Not Satisfiable",
+      "The log is shorter",
+    ));
+  }
+  let mut body = Vec::new();
+  log
+    .seek(SeekFrom::Start(from))
+    .and_then(|_| log.take(MAX_LOG_PART).read_to_end(&mut body))
+    .with_context(|| format!("read {}", path.display()))?;
+  Ok(Response::ok(TEXT, body))
 }
 
 fn absolute_run_dir(log_dir: &Path) -> anyhow::Result<PathBuf> {
@@ -346,6 +420,31 @@ mod tests {
     LogFile::open(path.clone())?.entry("started")?;
     LogFile::open(path.clone())?.entry("done")?;
     assert_eq!(read(&path)?, "[text] cut\nstarted\ndone\n");
+    Ok(())
+  }
+
+  #[test]
+  fn finds_the_log_of_the_session_a_call_created() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let sessions = root.path().join("sessions");
+    assert_eq!(find_log(&sessions, "call_1")?, None);
+    for (id, text) in [
+      (
+        "a",
+        "T started by me (pid 1) for call_1\nT started by me (pid 1) for call_2\n",
+      ),
+      ("b", "T started by me (pid 1) for call_10\n"),
+      ("c", "T started by me (pid 1)\n"),
+    ] {
+      let dir = sessions.join(id);
+      fs::create_dir_all(&dir)?;
+      fs::write(log_path(&dir), text)?;
+    }
+    fs::create_dir(sessions.join("no-log"))?;
+    fs::write(sessions.join("file"), "")?;
+    let created = log_path(&sessions.join("a"));
+    assert_eq!(find_log(&sessions, "call_1")?, Some(created));
+    assert_eq!(find_log(&sessions, "call_2")?, None);
     Ok(())
   }
 

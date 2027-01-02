@@ -3,6 +3,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::net::TcpListener;
 use std::ops::RangeInclusive;
+use std::path::Path;
 use std::process;
 use std::sync::Arc;
 
@@ -16,6 +17,12 @@ use platform_http::JSON;
 use platform_http::Response;
 use platform_http::TEXT;
 use platform_http::serve_with_post;
+use platform_subagent_mcp::LOG_JS;
+use platform_subagent_mcp::find_log;
+use platform_subagent_mcp::log_path;
+use platform_subagent_mcp::log_response;
+use platform_subagent_mcp::run_dir;
+use platform_subagent_mcp::valid_session_id;
 use serde_json::Value;
 use serde_json::json;
 
@@ -38,6 +45,7 @@ pub fn main(_args: &ClaudeWebCommand) -> anyhow::Result<()> {
     .context("find the current folder")?;
   let history = history_dir(&cwd);
   let chats = Chats::new(crate::claude_path()?, cwd, history);
+  let pi_sessions = run_dir("pi")?.join("sessions");
   let listener = listen(PORTS)?;
   let port = listener.local_addr().context("read the port")?.port();
   // Not localhost: on macOS that can open AirPlay, which listens on port 7000 of `::1`
@@ -57,7 +65,7 @@ pub fn main(_args: &ClaudeWebCommand) -> anyhow::Result<()> {
   serve_with_post(
     &listener,
     "claude web",
-    |target| get(&chats, target),
+    |target| get(&chats, &pi_sessions, target),
     |target, body| post(&chats, target, body).unwrap_or_else(|error| failed(&error)),
   );
   Ok(())
@@ -80,8 +88,12 @@ fn failed(error: &anyhow::Error) -> Response {
 
 fn get(
   chats: &Arc<Chats>,
+  pi_sessions: &Path,
   target: &str,
 ) -> Response {
+  if let Some(query) = target.strip_prefix("/api/pi?") {
+    return pi_log(pi_sessions, query).unwrap_or_else(|error| failed(&error));
+  }
   match target {
     "/api/events" => {
       let chats = Arc::clone(chats);
@@ -96,10 +108,33 @@ fn get(
     "/router.js" => Response::ok(JS, include_str!("page/router.js")),
     "/claude.js" => Response::ok(JS, include_str!("page/claude.js")),
     "/transcript.js" => Response::ok(JS, include_str!("page/transcript.js")),
+    "/log.js" => Response::ok(JS, LOG_JS),
     "/vendor/htm-preact.js" => Response::ok(JS, HTM_PREACT),
     // The page's own router handles the other paths
     _ => Response::ok(HTML, include_str!("page/index.html")),
   }
+}
+
+/// The log of a session of `pi --mode mcp` from a position on. The session is given by its id, or
+/// by the call that created it, as Claude Code only learns the id when the call ends.
+fn pi_log(
+  sessions: &Path,
+  query: &str,
+) -> anyhow::Result<Response> {
+  let (session, from) = query
+    .split_once("&from=")
+    .context("the request has no from")?;
+  let from = from.parse().context("read the position")?;
+  let log = match session.split_once('=') {
+    Some(("session", id)) if valid_session_id(id) => Some(log_path(&sessions.join(id))),
+    Some(("call", id)) => find_log(sessions, id)?,
+    _ => anyhow::bail!("the request has no valid session"),
+  };
+  // Pi has yet to start
+  log.map_or_else(
+    || Ok(Response::ok(TEXT, "")),
+    |log| log_response(&log, from),
+  )
 }
 
 fn post(
@@ -133,6 +168,7 @@ fn post(
 
 #[cfg(test)]
 mod tests {
+  use std::fs;
   use std::path::PathBuf;
 
   use super::*;
@@ -157,8 +193,34 @@ mod tests {
       "/job(settings/model)",
       "/job?a=b",
     ] {
-      assert_eq!(get(&chats, target).content_type, HTML, "{target}");
+      assert_eq!(
+        get(&chats, Path::new(""), target).content_type,
+        HTML,
+        "{target}"
+      );
     }
-    assert_eq!(get(&chats, "/app.js").content_type, JS);
+    assert_eq!(get(&chats, Path::new(""), "/app.js").content_type, JS);
+  }
+
+  #[test]
+  fn returns_the_log_of_a_pi_session() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let sessions = root.path().join("sessions");
+    fs::create_dir_all(sessions.join("1_a"))?;
+    let log = "T started by me (pid 1) for toolu_1\n";
+    fs::write(log_path(&sessions.join("1_a")), log)?;
+    fs::write(root.path().join("log"), "outside")?;
+    for (query, body) in [
+      ("session=1_a&from=0", log),
+      ("call=toolu_1&from=0", log),
+      ("call=toolu_1&from=2", &log[2..]),
+      ("call=toolu_2&from=0", ""),
+    ] {
+      let response = pi_log(&sessions, query)?;
+      assert_eq!(response.status, "200 OK", "{query}");
+      assert_eq!(response.body, body.as_bytes(), "{query}");
+    }
+    assert!(pi_log(&sessions, "session=..&from=0").is_err());
+    Ok(())
   }
 }

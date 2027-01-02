@@ -6,7 +6,10 @@ mod text;
 mod tools;
 
 pub use self::log::DeltaKind;
+pub use self::log::LOG_JS;
+pub use self::log::find_log;
 pub use self::log::log_path;
+pub use self::log::log_response;
 pub use self::log::run_dir;
 pub use self::process::LoopEnd;
 pub use self::process::Process;

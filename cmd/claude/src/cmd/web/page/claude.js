@@ -15,6 +15,9 @@ export const claude = {
   send: async (chat, text) => (await post('prompt', { chat, text })).ok,
   setModel: (chat, model) => post('model', { chat, model }),
   interrupt: (chat) => post('interrupt', { chat }),
+  /** The log of a session of Pi from a byte on, by its id or that of the `call` that created it. */
+  piLog: ({ session, call, from, signal }) => (
+    fetch(`/api/pi?${session ? `session=${session}` : `call=${call}`}&from=${from}`, { signal })),
 }
 
 async function post(path, body) {

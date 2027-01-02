@@ -81,6 +81,8 @@ pub struct Call {
   pub inputs: Receiver<WorkerInput>,
   pub(crate) sender: Sender<WorkerInput>,
   client: String,
+  /// The id Claude Code gave the call, which it also shows its own clients.
+  tool_use_id: Option<String>,
   /// Set while a run is logged.
   log: Option<LogFile>,
   log_path: Option<PathBuf>,
@@ -102,7 +104,11 @@ impl Call {
     let path = log_path(session_dir);
     self.log = Some(LogFile::open(path.clone()).map_err(|error| failure(&error))?);
     self.log_path = Some(path);
-    let started = format!("started by {} (pid {})", self.client, std::process::id());
+    let mut started = format!("started by {} (pid {})", self.client, std::process::id());
+    if let Some(call) = &self.tool_use_id {
+      started.push_str(" for ");
+      started.push_str(call);
+    }
     self
       .log_entry(&started)
       .and_then(|()| self.log_entry(settings))
@@ -465,6 +471,10 @@ impl<S: Subagent> Server<'_, S> {
     let Some((tool, progress_token)) = self.parse_tool_call(&id, params, out)? else {
       return Ok(());
     };
+    let tool_use_id = params
+      .and_then(|params| params.pointer("/_meta/claudecode~1toolUseId"))
+      .and_then(Value::as_str)
+      .map(str::to_owned);
     let key = id_key(&id);
     let progress_enabled = progress_token.is_some();
     let (cancel_tx, cancel_rx) = mpsc::channel::<WorkerInput>();
@@ -483,6 +493,7 @@ impl<S: Subagent> Server<'_, S> {
       inputs: cancel_rx,
       sender: cancel_tx,
       client: self.client.clone(),
+      tool_use_id,
       log: None,
       log_path: None,
       key,
