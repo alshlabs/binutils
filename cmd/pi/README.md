@@ -94,13 +94,16 @@ SESSION            STATUS   LAST ACTIVE  CWD                TASK
 
 Running sessions come first, and both parts are sorted by ID. An ID starts with the process ID of the server that created the session, which keeps the sessions of one agent together. It doesn't change when another server continues the session.
 
-`--tail` and `--tail-raw` print the log so far, and exit when the session's run ends. `--tail` has no colors if its output isn't a terminal or `NO_COLOR` is set. It removes control characters; `--tail-raw` doesn't. The log holds what started the run, its settings, tool calls, text and thinking as Pi writes them, and how the run ended, with times in UTC:
+`--tail` and `--tail-raw` print the log so far, and exit when the session's run ends. `--tail` has no colors if its output isn't a terminal or `NO_COLOR` is set. It removes control characters; `--tail-raw` doesn't. The log holds what started the run, its settings, tool calls with their output, text and thinking as Pi writes them, and how the run ended, with times in UTC:
 
 ```text
 2027-01-01T03:05:12Z started by claude-code (pid 1049) for toolu_01N1Lb2UucrGQq5wBtLmgX4T
 2027-01-01T03:05:12Z model=prospecta/deepseek-flash thinking=default read_only=false cwd=/home/me/binutils
 2027-01-01T03:05:13Z [thinking] I should read the brief first
 2027-01-01T03:05:16Z bash: cat brief.md
+2027-01-01T03:05:16Z [output] bash: cat brief.md
+  # Brief
+  Write the second half of step 03
 2027-01-01T03:05:24Z [text] The queue belongs in server.rs
   so I'll start there.
 2027-01-01T03:06:14Z tokens: 12840 output in 56s, 229 tok/s, context 48210/700000 (6%)
@@ -116,7 +119,7 @@ The ID after `for` is that of the tool call in Claude Code, by which [`claude we
 
 After a response, and at most every 10 seconds, `tokens` shows what the run used so far: output tokens with thinking, the time from each request to the end of its response, and the speed from both. `context` is the current size of the context and the model's limit. Every run that got a response ends with a summary; its `overall` speed includes the time of tools.
 
-A successful tool call isn't logged when it ends. Every session has one log, which its later runs append to. When a server starts, it deletes logs that weren't written to for 7 days; the sessions can still be continued.
+When a tool call ends, its output is logged as Pi gets it, which is up to 50 KB. `--tail` leaves it out; `--tail-raw` and the pages show it. Every session has one log, which its later runs append to. When a server starts, it deletes logs that weren't written to for 7 days; the sessions can still be continued.
 
 `--watch` serves a page on `http://localhost:4774`, or another port with `--watch 8080`, until you stop it. It lists the sessions of every server with their status, and follows the log of the one you select. It reads the same files as `--list` and `--tail`, so it can be started and stopped at any time, and shows sessions that were started before it. The status is `running`, or how the last run ended: `done`, `failed`, `aborted`, or `interrupted` if its server was killed. It is `idle` if the log was deleted.
 
