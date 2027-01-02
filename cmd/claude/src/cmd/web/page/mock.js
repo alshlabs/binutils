@@ -55,6 +55,22 @@ const read = (path, count, parent) => {
   const content = Array.from({ length: count }, (_, at) => `${at + 1}\t// line ${at + 1}`).join('\n')
   return tool('Read', { file_path: `${CWD}/${path}` }, content, { file: { numLines: count } }, false, parent)
 }
+const agentStarted = (agent, type, description) => [
+  call(agent, 'Agent', { description, subagent_type: type }),
+  { type: 'system', subtype: 'task_started', tool_use_id: agent, subagent_type: type, description },
+  {
+    type: 'user',
+    parent_tool_use_id: agent,
+    message: { role: 'user', content: [{ type: 'text', text: `${description}. Report what you find in a few lines.` }] },
+  },
+]
+const usage = (tools) => ({ total_tokens: 3100 + tools * 1240, tool_uses: tools, duration_ms: tools * 2600 })
+const agentProgress = (agent, description, tools) => ({
+  type: 'system', subtype: 'task_progress', tool_use_id: agent, description, usage: usage(tools),
+})
+const agentEnded = (agent, status, tools) => ({
+  type: 'system', subtype: 'task_notification', tool_use_id: agent, status, usage: usage(tools),
+})
 const result = () => ({
   type: 'result', subtype: 'success', is_error: false, modelUsage: { [MODEL]: { contextWindow: SESSION.window } },
 })
@@ -79,6 +95,7 @@ test result: FAILED. 8 passed; 1 failed; 0 ignored; finished in 0.04s`
 
 function conversation() {
   const agent = id('toolu')
+  const other = id('toolu')
   const todos = (...statuses) => ({
     todos: ['Clear the read-only flag', 'Add a test', 'Check the other callers']
       .map((content, at) => ({ content, status: statuses[at] })),
@@ -106,10 +123,16 @@ function conversation() {
         ],
       }],
     }),
-    call(agent, 'Agent', { description: 'Find other callers', prompt: 'Find every caller of remove_file' }),
+    ...agentStarted(agent, 'Explore', 'Find other callers of remove_file'),
+    ...agentStarted(other, 'general-purpose', 'Check how Windows treats read-only folders'),
     ...tool('Grep', { pattern: 'fs::remove_(file|dir)' }, 'cmd/rrm/src/walk.rs\nplatform/self_update/src/upgrade.rs', undefined, false, agent),
     ...read('cmd/rrm/src/walk.rs', 88, agent),
+    assistant({ type: 'text', text: 'Only `walk.rs` has the same problem.' }, agent),
+    agentEnded(agent, 'completed', 2),
     toolResult(agent, 'Only `walk.rs` has the same problem.'),
+    ...tool('WebSearch', { query: 'windows read-only attribute folder delete' }, 'The service is not available', undefined, true, other),
+    agentEnded(other, 'failed', 1),
+    toolResult(other, 'The search failed, so this was not checked.', undefined, true),
     ...tool('Bash', { command: 'cargo test -p rrm 2>&1 | tail -1' }, 'test result: ok. 10 passed; 0 failed; 0 ignored; finished in 0.05s'),
     ...tool('TodoWrite', todos('completed', 'completed', 'completed'), 'ok'),
     say('Fixed. `rrm` now clears the read-only flag before it removes a file, in `main.rs` and `walk.rs`.\n\n- The new test fails without the fix.\n- I did not run it on Windows.'),
@@ -179,16 +202,47 @@ function startChat(chat, past, onMessages) {
     await stream('text', 'This answer is made up: Claude Code is **not connected** yet.\n\n```bash\nclaude web\n```\n\nPress `esc` while an answer is written to interrupt it, or send another prompt to queue it.', signal)
   }
 
+  /** Starts a subagent in the background that reads `files` files. */
+  const delegate = async (type, description, files, signal) => {
+    const agent = id('toolu')
+    emit(...agentStarted(agent, type, description), toolResult(agent, 'Started in the background'))
+    let tools = 0
+    try {
+      while (tools < files) {
+        const path = `src/file_${tools + 1}.rs`
+        const [started, ended] = read(path, 40 + tools, agent)
+        tools++
+        emit(started, agentProgress(agent, `Reading ${path}`, tools))
+        await sleep(1500, signal)
+        emit(ended)
+      }
+      emit(assistant({ type: 'text', text: `I read ${files} files and found **nothing** to report.` }, agent))
+      emit(agentEnded(agent, 'completed', tools))
+    } catch (error) {
+      emit(agentEnded(agent, 'stopped', tools))
+      throw error
+    }
+  }
+
+  const delegateAll = (signal) => Promise.all([
+    delegate('Explore', 'List the crates and what they depend on', 4, signal),
+    delegate('general-purpose', 'Look for missing error context', 200, signal),
+    delegate('Explore', 'Compare the READMEs with the code', 300, signal),
+  ])
+
   const run = async (text, forever) => {
     turn = new AbortController()
     const { signal } = turn
     emit(prompt(text))
+    const agents = forever && delegateAll(signal)
     try {
       do await answer(signal)
       while (forever)
       emit(result())
     } catch (error) {
       if (!signal.aborted) throw error
+      // They fail for the same reason
+      if (agents) await agents.catch(() => {})
       emit(prompt('[Request interrupted by user]'), failure())
     }
     turn = undefined

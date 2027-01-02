@@ -18,7 +18,8 @@ function App() {
   }, [])
 
   const active = chats.find((chat) => chat.id === selected) ?? chats[0]
-  const folder = active?.transcript.session.cwd?.split(/[\\/]/).findLast(Boolean) ?? 'claude web'
+  const session = active?.transcript.session ?? {}
+  const folder = session.cwd?.split(/[\\/]/).findLast(Boolean) ?? 'claude web'
   const working = chats.some((chat) => chat.transcript.working)
   useEffect(() => {
     document.title = working ? `✻ ${folder}` : folder
@@ -26,6 +27,9 @@ function App() {
 
   // The other chats are only hidden, so that they keep their draft and scroll position
   return html`
+    <header>
+      <b>claude web</b><span title=${session.cwd}>${session.cwd}</span><span>${session.branch}</span><span>${session.version}</span>
+    </header>
     <${Tabs} chats=${chats} active=${active} onSelect=${setSelected}
       onNew=${async () => setSelected(await claude.current.create())} />
     <main>
@@ -35,16 +39,22 @@ function App() {
   `
 }
 
-function Tabs({ chats, active, onSelect, onNew }) {
+/** Keeps the selected tab in view. */
+function useSelectedInView(selected) {
   const view = useRef()
   useEffect(() => {
-    view.current.querySelector('.selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [active?.id])
+    view.current?.querySelector('.selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [selected])
+  return view
+}
+
+function Tabs({ chats, active, onSelect, onNew }) {
+  const view = useSelectedInView(active?.id)
   return html`
-    <nav>
+    <nav class="chats">
       <div ref=${view}>
         ${chats.map(({ id, transcript: { rows, working } }) => {
-          const title = rows.find((row) => row.kind === 'prompt')?.text ?? 'new chat'
+          const title = rows.find((row) => row.kind === 'prompt' && !row.parent)?.text ?? 'new chat'
           return html`
             <button key=${id} class=${id === active.id ? 'selected' : ''} aria-current=${id === active.id}
               title=${title} onClick=${() => onSelect(id)}>${working && '✻ '}${title}</button>`
@@ -55,25 +65,52 @@ function Tabs({ chats, active, onSelect, onNew }) {
   `
 }
 
+const AGENT_MARKS = { running: '✻ ', completed: '' }
+
+function Agents({ agents, selected, onSelect }) {
+  const view = useSelectedInView(selected)
+  return html`
+    <nav class="agents">
+      <div ref=${view}>
+        <button class=${selected ? '' : 'selected'} aria-current=${!selected} onClick=${() => onSelect()}>main</button>
+        ${agents.map(({ id, type, description, activity, status, usage }) => html`
+          <button key=${id} class=${id === selected ? 'selected' : ''} aria-current=${id === selected}
+            title=${`${type}: ${description}\n${status === 'running' ? activity : status}`} onClick=${() => onSelect(id)}>
+            <span>${AGENT_MARKS[status] ?? '✗ '}${type}: ${description}</span>
+            ${usage && html`<small>${usage.tool_uses} ${usage.tool_uses === 1 ? 'tool' : 'tools'} · ${thousands(usage.total_tokens)} · ${duration(Math.round(usage.duration_ms / 1000))}</small>`}
+          </button>`)}
+      </div>
+    </nav>
+  `
+}
+
 function Chat({ id, transcript, active, claude }) {
   const [expand, setExpand] = useState(false)
-  const { session, rows, queued, working, startedAt, seconds, context } = transcript
+  // The subagent whose conversation is shown
+  const [agent, setAgent] = useState()
+  const { session, rows, agents, queued, working, startedAt, seconds, context } = transcript
 
   const interrupt = () => claude.current.interrupt(id)
   const prompts = useMemo(
-    () => rows.filter((row) => row.kind === 'prompt').map((row) => row.text),
+    () => rows.filter((row) => row.kind === 'prompt' && !row.parent).map((row) => row.text),
     [rows],
   )
+  const send = (text) => {
+    setAgent()
+    claude.current.send(id, text)
+  }
   const percent = session.window && context && ` (${Math.round((context / session.window) * 100)}%)`
   return html`
     <section class=${active ? 'active' : ''}>
-      <header>
-        <b>claude web</b><span title=${session.cwd}>${session.cwd}</span><span>${session.branch}</span><span>${session.version}</span>
-      </header>
-      <${Log} rows=${rows} queued=${queued} cwd=${session.cwd} expand=${expand} />
+      ${agents.length > 0 && html`<${Agents} agents=${agents} selected=${agent} onSelect=${setAgent} />`}
+      <div class="logs">
+        ${[undefined, ...agents.map((agent) => agent.id)].map((of) => html`
+          <${Log} key=${of ?? 'main'} all=${rows} of=${of} shown=${of === agent} queued=${of ? NONE : queued}
+            cwd=${session.cwd} expand=${expand} />`)}
+      </div>
       ${working && html`<${Working} startedAt=${startedAt} tokens=${outputTokens(transcript)} onInterrupt=${interrupt} />`}
       <${Prompt} prompts=${prompts} commands=${session.commands} working=${working} active=${active}
-        onSend=${(text) => claude.current.send(id, text)} onInterrupt=${interrupt} />
+        onSend=${send} onInterrupt=${interrupt} />
       <footer>
         <span>
           <b>▶\uFE0E▶\uFE0E yolo</b>${' '}
@@ -87,7 +124,11 @@ function Chat({ id, transcript, active, claude }) {
   `
 }
 
-function Log({ rows, queued, cwd, expand }) {
+const NONE = []
+
+/** The conversation with Claude, or `of` a subagent. */
+function Log({ all, of, shown, queued, cwd, expand }) {
+  const rows = useMemo(() => all.filter((row) => row.parent === of), [all, of])
   const view = useRef()
   const follow = useRef(true)
   const lastTop = useRef(0)
@@ -116,8 +157,8 @@ function Log({ rows, queued, cwd, expand }) {
   }
 
   return html`
-    <div class="log" ref=${view} onScroll=${onScroll}>
-      ${!rows.length && html`<div class="hint">Claude works in ${cwd} without asking for permission. Type / for commands.</div>`}
+    <div class=${`log ${shown ? 'shown' : ''}`} ref=${view} onScroll=${onScroll}>
+      ${!rows.length && !of && html`<div class="hint">Claude works in ${cwd} without asking for permission. Type / for commands.</div>`}
       ${rows.map((row) => html`<${Row} key=${row.key} row=${row} cwd=${cwd} expand=${expand} />`)}
       ${queued.map((text, at) => html`
         <div key=${`queued-${at}`} class="row prompt queued">
@@ -138,7 +179,7 @@ class Row extends Component {
     return html`
       <div class=${`row ${row.kind} ${state || ''}`}>
         <time title=${at.toLocaleString()}>${at.toLocaleTimeString('en-GB')}</time>
-        <span class="mark" style=${{ marginLeft: row.depth ? `${row.depth * 2}ch` : 0 }}>${MARKS[row.kind] ?? '●'}</span>
+        <span class="mark">${MARKS[row.kind] ?? '●'}</span>
         <${BODIES[row.kind] ?? Text} row=${row} cwd=${cwd} expand=${expand} />
       </div>
     `

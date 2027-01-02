@@ -6,6 +6,8 @@ const EMPTY_TRANSCRIPT = {
   session: { commands: [] },
   rows: [],
   nextKey: 0,
+  // The subagents, by the ID of the call that started them, which is the `parent` of their rows
+  agents: [],
   queued: [],
   working: false,
   startedAt: undefined,
@@ -40,7 +42,7 @@ export function outputTokens({ tokens, stream }) {
 }
 
 function add(next, time, message) {
-  const parent = message.parent_tool_use_id
+  const parent = message.parent_tool_use_id ?? undefined
   switch (message.type) {
     case 'web':
       addWeb(next, time, message)
@@ -49,6 +51,8 @@ function add(next, time, message) {
       if (message.subtype === 'init') {
         const { cwd, model, claude_code_version: version } = message
         next.session = { ...next.session, cwd, model, version }
+      } else {
+        addAgent(next, message)
       }
       break
     case 'stream_event':
@@ -71,8 +75,24 @@ function addWeb(next, time, message) {
   if (message.subtype === 'queued') next.queued = message.prompts
   if (message.subtype === 'exited') {
     endTurn(next, time)
+    for (const { id } of next.agents) stopTools(next, id)
+    next.agents = next.agents.map((agent) => (agent.status === 'running' ? { ...agent, status: 'stopped' } : agent))
     push(next, { time, kind: 'error', text: message.error })
   }
+}
+
+function addAgent(next, { subtype, tool_use_id: id, description, subagent_type: type, usage, status }) {
+  if (subtype === 'task_started' && type) {
+    next.agents = [...next.agents, { id, type, description, status: 'running' }]
+    return
+  }
+  const change = {
+    task_progress: { activity: description, usage },
+    task_notification: { status, usage },
+  }[subtype]
+  if (!change) return
+  next.agents = next.agents.map((agent) => (agent.id === id ? { ...agent, ...change } : agent))
+  if (status) stopTools(next, id)
 }
 
 function addStream(next, time, event) {
@@ -123,7 +143,9 @@ function addUser(next, time, { message, tool_use_result: details }, parent) {
     if (block.type === 'tool_result') {
       const result = { text: resultText(block.content), failed: block.is_error, details }
       update(next, (row) => row.id === block.tool_use_id, () => ({ result }))
-    } else if (block.type === 'text' && !parent) {
+    } else if (block.type === 'text' && parent) {
+      push(next, { time, kind: 'prompt', text: block.text }, parent)
+    } else if (block.type === 'text') {
       if (block.text.startsWith('[Request interrupted by user')) {
         endTurn(next, time)
         push(next, { time, kind: 'interrupted', text: 'Interrupted' })
@@ -142,7 +164,7 @@ function resultText(content) {
 
 function addResult(next, time, { is_error: failed, result, errors, modelUsage }) {
   // An interrupted turn also ends with an error
-  const interrupted = next.rows.at(-1)?.kind === 'interrupted'
+  const interrupted = next.rows.findLast((row) => !row.parent)?.kind === 'interrupted'
   endTurn(next, time)
   const window = modelUsage?.[next.session.model]?.contextWindow
   if (window) next.session = { ...next.session, window }
@@ -156,16 +178,19 @@ function endTurn(next, time) {
   next.working = false
   next.tokens = outputTokens(next)
   next.stream = EMPTY_TRANSCRIPT.stream
-  // Tools that were stopped don't get a result
-  next.rows = next.rows.map((row) => (row.kind === 'tool' && !row.result ? { ...row, result: { text: '' } } : row))
+  stopTools(next)
 }
 
-/** Adds a row at the end, or after the other rows of the subagent it belongs to. */
+/** Ends the tools without a result, as those that were stopped don't get one. */
+function stopTools(next, parent) {
+  next.rows = next.rows.map((row) => (
+    row.kind === 'tool' && !row.result && row.parent === parent ? { ...row, result: { text: '' } } : row))
+}
+
+/** Adds a row to the conversation with Claude, or to that of the subagent `parent` started. */
 function push(next, row, parent) {
   const key = next.nextKey++
-  const at = parent ? next.rows.findLastIndex((other) => other.id === parent || other.parent === parent) : -1
-  const depth = parent ? (next.rows.find((other) => other.id === parent)?.depth ?? 0) + 1 : 0
-  next.rows.splice(at === -1 ? next.rows.length : at + 1, 0, { ...row, key, parent, depth })
+  next.rows.push({ ...row, key, parent })
   return key
 }
 
