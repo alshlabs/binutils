@@ -57,7 +57,7 @@ const read = (path, count, parent) => {
 }
 const agentStarted = (agent, type, description) => [
   call(agent, 'Agent', { description, subagent_type: type }),
-  { type: 'system', subtype: 'task_started', tool_use_id: agent, subagent_type: type, description },
+  { type: 'system', subtype: 'task_started', tool_use_id: agent, task_id: agent.replace('toolu', 'agent'), subagent_type: type, description },
   {
     type: 'user',
     parent_tool_use_id: agent,
@@ -280,12 +280,14 @@ const short = (question) => [prompt(question), say('Done.'), result()]
 export function connect(onMessages) {
   const chats = new Map()
   const create = (past = []) => {
-    const chat = id('chat')
+    const chat = `job_${chats.size + 1}`
     chats.set(chat, startChat(chat, past, onMessages))
     return chat
   }
 
-  const state = location.hash.slice(1)
+  // The hash is lost on the way to the first chat, and a reload there has to show the same state
+  if (location.hash || location.pathname === '/') sessionStorage.setItem('state', location.hash.slice(1))
+  const state = sessionStorage.getItem('state') ?? ''
   addEventListener('hashchange', () => location.reload())
   const shown = { '': conversation, working: conversation, error: () => [...conversation(), ...crash()], long }[state]
   const first = chats.get(create(shown?.()))

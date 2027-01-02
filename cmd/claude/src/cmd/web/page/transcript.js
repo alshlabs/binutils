@@ -6,7 +6,8 @@ const EMPTY_TRANSCRIPT = {
   session: { commands: [] },
   rows: [],
   nextKey: 0,
-  // The subagents, by the ID of the call that started them, which is the `parent` of their rows
+  // The subagents: `id` is that of the call that started them, and the `parent` of their rows;
+  // `task` is their own
   agents: [],
   queued: [],
   working: false,
@@ -81,9 +82,9 @@ function addWeb(next, time, message) {
   }
 }
 
-function addAgent(next, { subtype, tool_use_id: id, description, subagent_type: type, status }) {
+function addAgent(next, { subtype, tool_use_id: id, task_id: task, description, subagent_type: type, status }) {
   if (subtype === 'task_started' && type) {
-    next.agents = [...next.agents, { id, type, description, status: 'running' }]
+    next.agents = [...next.agents, { id, task, type, description, status: 'running' }]
     return
   }
   const change = {

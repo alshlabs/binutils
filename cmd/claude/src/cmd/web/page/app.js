@@ -1,7 +1,8 @@
 import {
-  Component, html, render, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  Component, html, useEffect, useLayoutEffect, useMemo, useRef, useState,
 } from '/vendor/htm-preact.js'
 import { connect } from '/mock.js'
+import { PreactRouter, useRouteParams } from '/router.js'
 import { addToChats, outputTokens } from '/transcript.js'
 
 const SPINNER = '·✢✳✶✻✽✻✶✳✢'
@@ -9,15 +10,21 @@ const SPINNER = '·✢✳✶✻✽✻✶✳✢'
 function App() {
   // `[{ id, transcript }]`, in the order they were started
   const [chats, setChats] = useState([])
-  const [selected, setSelected] = useState()
+  const { job, subagent } = useRouteParams()
   const claude = useRef()
 
   useEffect(() => {
     claude.current = connect((messages) => setChats((chats) => addToChats(chats, messages)))
   }, [])
 
-  const active = chats.find((chat) => chat.id === selected) ?? chats[0]
-  const session = active?.transcript.session ?? {}
+  const first = chats[0]?.id
+  useEffect(() => {
+    if (!job && first) navigation.navigate(`/${first}`, { history: 'replace' })
+  }, [job, first])
+
+  const active = chats.find((chat) => chat.id === job)
+  // All chats are in the same folder
+  const session = (active ?? chats[0])?.transcript.session ?? {}
   const folder = session.cwd?.split(/[\\/]/).findLast(Boolean) ?? 'claude web'
   const working = chats.some((chat) => chat.transcript.working)
   useEffect(() => {
@@ -29,11 +36,13 @@ function App() {
     <header>
       <b>claude web</b><span title=${session.cwd}>${session.cwd}</span><span>${session.branch}</span><span>${session.version}</span>
     </header>
-    <${Tabs} chats=${chats} active=${active} onSelect=${setSelected}
-      onNew=${async () => setSelected(await claude.current.create())} />
+    <${Tabs} chats=${chats} selected=${job}
+      onNew=${async () => navigation.navigate(`/${await claude.current.create()}`)} />
     <main>
+      ${job && !active && html`<div class="missing">There is no chat ${job}</div>`}
       ${chats.map((chat) => html`
-        <${Chat} key=${chat.id} id=${chat.id} transcript=${chat.transcript} active=${chat === active} claude=${claude} />`)}
+        <${Chat} key=${chat.id} id=${chat.id} transcript=${chat.transcript} active=${chat === active}
+          subagent=${chat === active ? subagent : undefined} claude=${claude} />`)}
     </main>
   `
 }
@@ -47,16 +56,16 @@ function useSelectedInView(selected) {
   return view
 }
 
-function Tabs({ chats, active, onSelect, onNew }) {
-  const view = useSelectedInView(active?.id)
+function Tabs({ chats, selected, onNew }) {
+  const view = useSelectedInView(selected)
   return html`
     <nav class="chats">
       <div ref=${view}>
         ${chats.map(({ id, transcript: { rows, working } }) => {
           const title = rows.find((row) => row.kind === 'prompt' && !row.parent)?.text ?? 'new chat'
           return html`
-            <button key=${id} class=${id === active.id ? 'selected' : ''} aria-current=${id === active.id}
-              title=${title} onClick=${() => onSelect(id)}>${working && '✻ '}${title}</button>`
+            <a key=${id} class=${id === selected ? 'selected' : ''} aria-current=${id === selected}
+              title=${title} href=${`/${id}`}>${working && '✻ '}${title}</a>`
         })}
       </div>
       <button onClick=${onNew}>+ new</button>
@@ -66,26 +75,25 @@ function Tabs({ chats, active, onSelect, onNew }) {
 
 const AGENT_MARKS = { running: '✻ ', completed: '' }
 
-function Agents({ agents, selected, onSelect }) {
+function Agents({ chat, agents, selected }) {
   const view = useSelectedInView(selected)
   return html`
     <nav class="agents">
       <div ref=${view}>
-        <button class=${selected ? '' : 'selected'} aria-current=${!selected} onClick=${() => onSelect()}>main</button>
-        ${agents.map(({ id, type, description, activity, status }) => html`
-          <button key=${id} class=${id === selected ? 'selected' : ''} aria-current=${id === selected}
-            title=${`${type}: ${description}\n${status === 'running' ? activity : status}`} onClick=${() => onSelect(id)}>
+        <a class=${selected ? '' : 'selected'} aria-current=${!selected} href=${`/${chat}`}>main</a>
+        ${agents.map(({ task, type, description, activity, status }) => html`
+          <a key=${task} class=${task === selected ? 'selected' : ''} aria-current=${task === selected}
+            title=${`${type}: ${description}\n${status === 'running' ? activity : status}`} href=${`/${chat}/${task}`}>
             ${AGENT_MARKS[status] ?? '✗ '}${type}: ${description}
-          </button>`)}
+          </a>`)}
       </div>
     </nav>
   `
 }
 
-function Chat({ id, transcript, active, claude }) {
+/** `subagent` is the one whose conversation is shown. */
+function Chat({ id, transcript, active, subagent, claude }) {
   const [expand, setExpand] = useState(false)
-  // The subagent whose conversation is shown
-  const [agent, setAgent] = useState()
   const { session, rows, agents, queued, working, startedAt, seconds, context } = transcript
 
   const interrupt = () => claude.current.interrupt(id)
@@ -94,16 +102,18 @@ function Chat({ id, transcript, active, claude }) {
     [rows],
   )
   const send = (text) => {
-    setAgent()
+    if (subagent) navigation.navigate(`/${id}`)
     claude.current.send(id, text)
   }
   const percent = session.window && context && ` (${Math.round((context / session.window) * 100)}%)`
   return html`
     <section class=${active ? 'active' : ''}>
-      ${agents.length > 0 && html`<${Agents} agents=${agents} selected=${agent} onSelect=${setAgent} />`}
+      ${agents.length > 0 && html`<${Agents} chat=${id} agents=${agents} selected=${subagent} />`}
       <div class="logs">
-        ${[undefined, ...agents.map((agent) => agent.id)].map((of) => html`
-          <${Log} key=${of ?? 'main'} all=${rows} of=${of} shown=${of === agent} queued=${of ? NONE : queued}
+        ${subagent && !agents.some(({ task }) => task === subagent) && html`
+          <div class="missing">There is no subagent ${subagent} in this chat</div>`}
+        ${[{}, ...agents].map(({ id: of, task }) => html`
+          <${Log} key=${of ?? 'main'} all=${rows} of=${of} shown=${task === subagent} queued=${of ? NONE : queued}
             cwd=${session.cwd} expand=${expand} />`)}
       </div>
       ${working && html`<${Working} startedAt=${startedAt} tokens=${outputTokens(transcript)} onInterrupt=${interrupt} />`}
@@ -421,4 +431,7 @@ function thousands(count) {
   return count < 10000 ? `${(count / 1000).toFixed(1)}k` : `${Math.round(count / 1000)}k`
 }
 
-render(html`<${App} />`, document.body)
+const router = new PreactRouter({ root: document.body })
+// The same component for all, so that it keeps its state
+for (const path of ['/:job', '/:job/:subagent', '/*']) router.path(path, ({ mount }) => mount(App))
+router.bootstrap()

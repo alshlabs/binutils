@@ -7,11 +7,12 @@ nav { flex: none; display: flex; border-bottom: 1px solid; }
 .chats { background: light-dark(#fe9, #540); }
 .agents { background: light-dark(#cdf, #024); }
 nav > div { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
-nav button { flex: 0 1 auto; min-width: 12ch; max-width: 30ch; padding: 1px 8px; border-right: 1px solid; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
+a { color: inherit; }
+nav a, nav button { flex: 0 1 auto; min-width: 12ch; max-width: 30ch; padding: 1px 8px; border-right: 1px solid; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
 nav > button { flex: none; min-width: 0; margin-left: -1px; border-left: 1px solid; }
 .chats .selected { background: #fb0; color: #000; }
 .agents .selected { background: #39f; color: #000; }
-.agents button { min-width: 0; max-width: min(60ch, 80vw); flex: none; }
+.agents a { min-width: 0; max-width: min(60ch, 80vw); flex: none; }
 main { flex: 1; min-height: 0; position: relative; }
 section { position: absolute; inset: 0; display: flex; flex-direction: column; visibility: hidden; }
 section.active { visibility: visible; }
@@ -19,6 +20,7 @@ header { flex: none; display: flex; gap: 3ch; padding: 1px 8px; border-bottom: 1
 header > :nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
 header > :last-child { margin-left: auto; }
 
+.missing { padding: 4px 8px; }
 .logs { flex: 1; min-height: 0; position: relative; }
 .log { position: absolute; inset: 0; overflow: auto; padding: 4px 8px; visibility: hidden; }
 .log.shown { visibility: inherit; }
@@ -29,7 +31,7 @@ header > :last-child { margin-left: auto; }
 .prompt, .row.text { margin: 0 -8px; padding: 1px 8px; }
 .prompt { background: light-dark(#ddd, #333); font-weight: bold; }
 .row.text { background: light-dark(#f2f2f2, #222); }
-.queued, .thinking > :not(time), .note, .result, .working, .hint { opacity: 0.6; }
+.queued, .thinking > :not(time), .note, .result, .working, .hint, .missing { opacity: 0.6; }
 .queued { font-weight: normal; }
 .error, .removed { color: light-dark(#b00, #f66); }
 code { font: inherit; }

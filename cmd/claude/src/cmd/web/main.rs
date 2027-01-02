@@ -43,13 +43,14 @@ fn listen(ports: RangeInclusive<u16>) -> anyhow::Result<TcpListener> {
 
 fn respond(target: &str) -> Response {
   match target {
-    "/" => Response::ok(HTML, include_str!("page/index.html")),
     "/style.css" => Response::ok(CSS, include_str!("page/style.css")),
     "/app.js" => Response::ok(JS, include_str!("page/app.js")),
+    "/router.js" => Response::ok(JS, include_str!("page/router.js")),
     "/transcript.js" => Response::ok(JS, include_str!("page/transcript.js")),
     "/mock.js" => Response::ok(JS, include_str!("page/mock.js")),
     "/vendor/htm-preact.js" => Response::ok(JS, HTM_PREACT),
-    _ => Response::error("404 Not Found", "Not found"),
+    // The page's own router handles the other paths
+    _ => Response::ok(HTML, include_str!("page/index.html")),
   }
 }
 
@@ -65,5 +66,19 @@ mod tests {
     let next = listen(port..=u16::MAX)?.local_addr()?.port();
     assert!(next > port, "{next} after {port}");
     Ok(())
+  }
+
+  #[test]
+  fn serves_the_page_for_the_paths_of_its_router() {
+    for target in [
+      "/",
+      "/job",
+      "/job/agent",
+      "/job(settings/model)",
+      "/job?a=b",
+    ] {
+      assert_eq!(respond(target).content_type, HTML, "{target}");
+    }
+    assert_eq!(respond("/app.js").content_type, JS);
   }
 }
