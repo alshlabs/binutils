@@ -175,7 +175,7 @@ function Tabs({ chats, selected, onNew, onClose }) {
             </div>`
         })}
       </div>
-      <button onClick=${onNew}>+ new</button>
+      <button title="New chat" aria-label="New chat" onClick=${onNew}>+</button>
       <${Theme} />
     </nav>
   `
