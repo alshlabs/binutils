@@ -36,7 +36,7 @@ section.active { visibility: visible; }
 .log { position: absolute; inset: 0; overflow: auto; padding: 4px 8px; visibility: hidden; }
 .log.shown { visibility: inherit; }
 .row { display: flex; gap: 1ch; }
-.row time { flex: none; opacity: 0.6; white-space: pre; }
+.row time { flex: none; opacity: 0.6; }
 .body { flex: 1; min-width: 0; }
 .text, .line > :last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
 .prompt, .row.text { margin: 0 -8px; padding: 1px 8px; }

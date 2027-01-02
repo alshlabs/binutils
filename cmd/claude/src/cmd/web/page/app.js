@@ -214,7 +214,7 @@ function Log({ all, of, shown, queued, cwd, expand, children }) {
       ${rows.map((row) => html`<${Row} key=${row.key} row=${row} cwd=${cwd} expand=${expand} />`)}
       ${queued.map((text, at) => html`
         <div key=${`queued-${at}`} class="row prompt queued">
-          <time>${'queued'.padEnd(8)}</time><span>></span><div class="body text">${text}</div>
+          <span>></span><div class="body text">${text}</div><time>queued</time>
         </div>`)}
     </div>
   `
@@ -325,9 +325,9 @@ class Row extends Component {
     const state = row.kind === 'tool' && (row.result ? row.result.failed && 'failed' : 'pending')
     return html`
       <div class=${`row ${row.kind} ${state || ''}`}>
-        <time title=${at.toLocaleString()}>${at.toLocaleTimeString('en-GB')}</time>
         ${row.kind === 'prompt' && html`<span>></span>`}
         <${BODIES[row.kind] ?? Text} row=${row} cwd=${cwd} expand=${expand} />
+        <time title=${at.toLocaleString()}>${at.toLocaleTimeString('en-GB')}</time>
       </div>
     `
   }
