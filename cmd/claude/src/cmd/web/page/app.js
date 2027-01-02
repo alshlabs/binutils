@@ -32,8 +32,11 @@ function App() {
   }, [job, unknown])
   const create = async () => navigation.navigate(`/${await claude.current.create()}`)
   const close = async (id) => {
+    const at = chats.findIndex((chat) => chat.id === id)
+    const { working, agents } = chats[at].transcript
+    const running = working || agents.some(({ status }) => status === 'running')
+    if (running && !confirm('Claude is still working in this chat. Stop it and close the chat?')) return
     if (id === job) {
-      const at = chats.findIndex((chat) => chat.id === id)
       const next = (chats[at + 1] ?? chats[at - 1])?.id ?? await claude.current.create()
       // First, as the address of a closed chat resumes it
       await navigation.navigate(`/${next}`, { history: 'replace' }).finished
