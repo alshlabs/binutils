@@ -1,0 +1,13 @@
+{
+  "name": "bento",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc -p ./src/cmd/serve/web --noEmit",
+    "format": "cd ./src/cmd/serve/web && prettier --write ."
+  },
+  "devDependencies": {
+    "preact": "^11.3.0",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2"
+  }
+}

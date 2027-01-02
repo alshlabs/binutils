@@ -1,0 +1,14 @@
+:root {
+  color-scheme: light dark;
+}
+body {
+  margin: 0;
+  font: 13px/1.4 monospace;
+}
+h1 {
+  margin: 0;
+  padding: 1px 8px;
+  font: inherit;
+  font-weight: bold;
+  border-bottom: 1px solid;
+}

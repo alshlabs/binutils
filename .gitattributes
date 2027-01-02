@@ -1,0 +1,2 @@
+# Their names hold the hash of their content, which a checkout on Windows would change
+cmd/bento/src/cmd/serve/web/vendor/** -text

@@ -1,0 +1,27 @@
+[package]
+name = "bento"
+description = "HTTP server with a web page"
+version = "0.0.0-local"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+include_dir.workspace = true
+platform-self-update.workspace = true
+tokio.workspace = true
+uhttp = { workspace = true, features = [
+  "file_server_include_dir",
+  "file_server_transpile",
+] }
+
+[dev-dependencies]
+sha2.workspace = true

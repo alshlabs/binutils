@@ -1,0 +1,3 @@
+#!/bin/sh
+
+exec watchexec -w cmd -w platform -e rs -r -d 300 -- bento "$@"
