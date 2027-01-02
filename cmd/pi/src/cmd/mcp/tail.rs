@@ -99,6 +99,8 @@ pub struct Styled<W> {
   in_line: bool,
   /// The color of the current entry.
   color: &'static str,
+  /// Whether the current entry is the output of a tool, which isn't shown.
+  hidden: bool,
 }
 
 impl<W: Write> Styled<W> {
@@ -117,6 +119,7 @@ impl<W: Write> Styled<W> {
       pending: Vec::new(),
       in_line: false,
       color: "",
+      hidden: false,
     }
   }
 
@@ -133,6 +136,9 @@ impl<W: Write> Styled<W> {
     color: &str,
     text: &str,
   ) -> io::Result<()> {
+    if self.hidden {
+      return Ok(());
+    }
     let text = printable(text);
     if text.is_empty() || color.is_empty() || !self.colors {
       self.out.write_all(text.as_bytes())
@@ -150,15 +156,20 @@ impl<W: Write> Styled<W> {
     if self.pending.starts_with(b"  ") {
       self.pending.drain(..2);
       self.in_line = true;
-      self.out.write_all(b"          ")?;
+      if !self.hidden {
+        self.out.write_all(b"          ")?;
+      }
       return Ok(true);
     }
     let end = self.pending.iter().position(|byte| *byte == b'\n');
     let line = self.pending.get(..end.unwrap_or(self.pending.len()));
     let line = String::from_utf8_lossy(line.unwrap_or_default()).into_owned();
     let Some((time, entry)) = split_entry(&line) else {
-      self.color = "";
       self.in_line = end.is_some();
+      if self.in_line {
+        self.color = "";
+        self.hidden = false;
+      }
       return Ok(self.in_line);
     };
     let streamed = [("[text] ", ""), ("[thinking] ", DIM_ITALIC)];
@@ -171,6 +182,11 @@ impl<W: Write> Styled<W> {
     // Other entries are written whole, so their style can depend on all of it
     if end.is_none() {
       return Ok(false);
+    }
+    if entry.starts_with("[output] ") {
+      self.hidden = true;
+      self.in_line = true;
+      return Ok(true);
     }
     self.pending.drain(..=TIME_LEN);
     if entry.starts_with("started by ") {
@@ -200,6 +216,7 @@ impl<W: Write> Styled<W> {
     color: &'static str,
     mark: &str,
   ) -> io::Result<bool> {
+    self.hidden = false;
     let time = self.timezone.to_datetime(time);
     if time.date() != self.date {
       self.date = time.date();
@@ -233,7 +250,9 @@ impl<W: Write> Write for Styled<W> {
         break;
       }
       self.pending.drain(..1);
-      self.out.write_all(b"\n")?;
+      if !self.hidden {
+        self.out.write_all(b"\n")?;
+      }
       self.in_line = false;
     }
     Ok(bytes.len())
@@ -271,6 +290,10 @@ mod tests {
 
   2027-01-01T03:05:14Z done
 2027-01-01T03:05:15Z bash: a: b failed
+2027-01-01T03:05:15Z [output] bash: a: b failed
+  hidden
+
+  hidden
 2027-01-01T03:05:15Z tokens: 1
 2027-01-01T03:05:15Z summary:
   time

@@ -1,33 +1,47 @@
 // Parses the log of a session: entries start with a UTC time, their other lines with two spaces.
 
-export const EMPTY_LOG = { entries: [], pending: '' }
+// `last` is the entry the next lines belong to, and `field` the part of it
+export const EMPTY_LOG = { entries: [], pending: '', last: -1, field: 'text' }
 
 /** The log with `text` added to its end. An unfinished line stays in `pending`. */
 export function addText(log, text) {
   const lines = (log.pending + text).split('\n')
   const pending = lines.pop()
-  const entries = [...log.entries]
-  for (const line of lines) addLine(entries, line)
-  return { entries, pending }
+  const next = { ...log, entries: [...log.entries], pending }
+  for (const line of lines) addLine(next, line)
+  return next
 }
 
 /** The entries with the unfinished line, as text is streamed. */
-export function shownEntries({ entries, pending }) {
-  if (!pending) return entries
-  const shown = [...entries]
-  addLine(shown, pending)
-  return shown
+export function shownEntries(log) {
+  if (!log.pending) return log.entries
+  const shown = { ...log, entries: [...log.entries] }
+  addLine(shown, log.pending)
+  return shown.entries
 }
 
-function addLine(entries, line) {
+function addLine(log, line) {
+  const { entries } = log
   const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (.*)$/.exec(line)
-  if (match) {
-    entries.push({ time: match[1], ...entry(match[2]) })
+  if (match?.[2].startsWith('[output] ')) {
+    // It belongs to the call, which other entries can follow
+    const call = match[2].slice('[output] '.length)
+    log.last = entries.findLastIndex((entry) => (
+      entry.kind === 'tool' && entry.output === undefined && `${entry.tool}: ${entry.text}` === call))
+    log.field = 'output'
     return
   }
-  const last = entries.pop()
+  if (match) {
+    log.last = entries.push({ time: match[1], ...entry(match[2]) }) - 1
+    log.field = 'text'
+    return
+  }
+  const last = entries[log.last]
+  if (!last) return
+  const before = last[log.field]
+  const text = line.replace(/^ {2}/, '')
   // Replaced, not changed, so that only this entry is rendered again
-  if (last) entries.push({ ...last, text: `${last.text}\n${line.replace(/^ {2}/, '')}` })
+  entries[log.last] = { ...last, [log.field]: before === undefined ? text : `${before}\n${text}` }
 }
 
 function entry(text) {

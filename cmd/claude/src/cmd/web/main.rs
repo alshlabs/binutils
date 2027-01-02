@@ -104,8 +104,11 @@ fn get(
       Err(error) => failed(&error),
     },
     "/style.css" => Response::ok(CSS, include_str!("page/style.css")),
+    "/favicon.svg" => Response::ok("image/svg+xml", include_str!("../../../favicon.svg")),
+    "/manifest.json" => Response::ok(JSON, include_str!("page/manifest.json")),
     "/app.js" => Response::ok(JS, include_str!("page/app.js")),
     "/router.js" => Response::ok(JS, include_str!("page/router.js")),
+    "/files.js" => Response::ok(JS, include_str!("page/files.js")),
     "/claude.js" => Response::ok(JS, include_str!("page/claude.js")),
     "/transcript.js" => Response::ok(JS, include_str!("page/transcript.js")),
     "/log.js" => Response::ok(JS, LOG_JS),
@@ -157,8 +160,20 @@ fn post(
       let found = chats.resume(field("chat")?, body["replaces"].as_str())?;
       return Ok(Response::ok(JSON, json!({"found": found}).to_string()));
     }
+    "/api/fork" => {
+      let chat = chats.fork(field("chat")?, body["before"].as_str())?;
+      return Ok(Response::ok(JSON, json!({"chat": chat}).to_string()));
+    }
+    "/api/reorder" => chats.reorder(field("chat")?, body["before"].as_str())?,
     "/api/close" => chats.close(field("chat")?)?,
-    "/api/prompt" => chats.prompt(field("chat")?, field("text")?)?,
+    "/api/close-subagent" => {
+      chats.close_subagent(field("chat")?, field("task")?, body["stop"] == true)?;
+    }
+    "/api/open-subagent" => chats.open_subagent(field("chat")?, field("task")?)?,
+    "/api/prompt" => {
+      let files = body["files"].as_array().map_or(&[][..], Vec::as_slice);
+      chats.prompt(field("chat")?, field("text")?, files)?;
+    }
     "/api/model" => chats.set_model(field("chat")?, field("model")?)?,
     "/api/interrupt" => chats.interrupt(field("chat")?)?,
     _ => return Ok(Response::error("404 Not Found", "Not found")),

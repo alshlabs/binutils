@@ -40,6 +40,7 @@
 //! is still running after a grace period.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -351,10 +352,12 @@ fn run_pi(
   }
   let mut last = None;
   let mut accepted = false;
+  let mut tools = HashMap::new();
   let end = subagent_mcp::drive(call, &mut process.child, |event| {
     converse(event, &mut process.commands, &mut accepted, &mut last);
     let usage = used.on_event(event, Instant::now());
     [
+      tool_output(event, &mut tools).map_or(Step::Quiet, Step::Log),
       note_event(event, &mut last),
       usage.map_or(Step::Quiet, Step::Log),
     ]
@@ -726,6 +729,27 @@ fn note_event(
     // The log has these already, as its own start and as streamed text
     Some("agent_start" | "message_end") => describe(event).map_or(Step::Quiet, Step::Progress),
     _ => describe(event).map_or(Step::Quiet, Step::Note),
+  }
+}
+
+/// The output of a tool that ended, after the entry its call has in the log. `tools` keeps those
+/// of the running calls by their id.
+fn tool_output(
+  event: &Value,
+  tools: &mut HashMap<String, String>,
+) -> Option<String> {
+  let id = event.get("toolCallId")?.as_str()?;
+  match event.get("type")?.as_str()? {
+    "tool_execution_start" => {
+      tools.insert(id.to_owned(), describe(event)?);
+      None
+    }
+    "tool_execution_end" => {
+      let call = tools.remove(id)?;
+      let output = event.get("result").map_or_default(text_of);
+      Some(format!("[output] {call}\n{output}"))
+    }
+    _ => None,
   }
 }
 
@@ -1195,6 +1219,20 @@ mod tests {
   }
 
   #[test]
+  fn names_the_call_of_an_output() {
+    let mut tools = HashMap::new();
+    let mut output = |event: Value| tool_output(&event, &mut tools);
+    for (id, command) in [("1", "ls"), ("2", "pwd")] {
+      let start = json!({"type": "tool_execution_start", "toolCallId": id, "toolName": "bash", "args": {"command": command}});
+      assert_eq!(output(start), None);
+    }
+    let end = json!({"type": "tool_execution_end", "toolCallId": "2", "result": {"content": [{"type": "text", "text": "/a\n"}]}});
+    assert_eq!(output(end), Some("[output] bash: pwd\n/a\n".to_owned()));
+    let end = json!({"type": "tool_execution_end", "toolCallId": "1", "result": {"content": []}});
+    assert_eq!(output(end), Some("[output] bash: ls\n".to_owned()));
+  }
+
+  #[test]
   fn joins_text_blocks() {
     let message = json!({"content": [{"type": "text", "text": "a"}, {"type": "image", "data": "x"}, {"type": "text", "text": "b"}]});
     assert_eq!(text_of(&message), "a\nb");
@@ -1410,8 +1448,8 @@ cat <<'JSON'
 {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"let me"}}
 {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" look\nnow"}}
 {"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"let me look\nnow"}]}}
-{"type":"tool_execution_start","toolName":"bash","args":{"command":"ls"}}
-{"type":"tool_execution_end","toolName":"bash","isError":true}
+{"type":"tool_execution_start","toolCallId":"1","toolName":"bash","args":{"command":"ls"}}
+{"type":"tool_execution_end","toolCallId":"1","toolName":"bash","result":{"content":[{"type":"text","text":"gone\n"}]},"isError":true}
 {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"one"}}
 {"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
 {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"two"}}
@@ -1500,6 +1538,8 @@ cat > /dev/null
             "[text] let me look",
             "  now",
             "bash: ls",
+            "[output] bash: ls",
+            "  gone",
             "bash failed",
             "[text] one",
             "[text] two",

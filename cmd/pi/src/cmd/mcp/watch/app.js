@@ -201,7 +201,7 @@ class Entry extends Component {
     return next.entry !== this.props.entry || next.open !== this.props.open
   }
 
-  render({ entry: { time, kind, tool, text }, open }) {
+  render({ entry: { time, kind, tool, text, output }, open }) {
     const at = new Date(time)
     return html`
       <div class=${`entry ${kind}`}>
@@ -213,7 +213,7 @@ class Entry extends Component {
                 <span class="name">${tool ?? kind}</span>
                 <span class="preview">  ${text.slice(0, 500).replace(/\s+/g, ' ')}</span>
               </summary>
-              ${text}
+              ${text}${output && `\n\n${output}`}
             </details>`
           : html`<div>${text}</div>`}
       </div>

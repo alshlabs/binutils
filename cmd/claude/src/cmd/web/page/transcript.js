@@ -7,15 +7,18 @@ const EMPTY_TRANSCRIPT = {
   rows: [],
   nextKey: 0,
   // The subagents: `id` is that of the call that started them, and the `parent` of their rows;
-  // `task` is their own. Those of Pi have `calls`, and their rows are in the log of its `session`
+  // `task` is their own. Those of Pi have `calls`, and their rows are in the log of its `session`.
+  // Those with `closed` have no tab
   agents: [],
-  // `{ uuid, text }` of the prompts Claude Code hasn't taken yet
+  // `{ uuid, text, files }` of the prompts Claude Code hasn't taken yet
   queued: [],
   working: false,
   startedAt: undefined,
   seconds: undefined,
   tokens: 0,
   context: undefined,
+  // The next prompt Claude Code expects
+  suggestion: undefined,
   // The answer that is being streamed: its message, the rows of its blocks, its characters
   stream: { blocks: {}, characters: 0 },
 }
@@ -23,11 +26,14 @@ const EMPTY_TRANSCRIPT = {
 /**
  * Adds `[{ chat, time, message }]` to `[{ id, transcript }]`, each to its own chat or a new one.
  * `started` can name a chat that the new one takes the place of, which is kept as `replaces`.
- * `closed` is the last message of a chat.
+ * `closed` is the last message of a chat. `order` has the ids of the chats, and belongs to none.
  */
 export function addToChats(chats, messages) {
   const next = [...chats]
-  for (const [id, added] of Map.groupBy(messages, ({ chat }) => chat)) {
+  const byChat = Map.groupBy(messages, ({ chat }) => chat)
+  const order = byChat.get('')?.at(-1).message.chats
+  byChat.delete('')
+  for (const [id, added] of byChat) {
     const own = next.findIndex((chat) => chat.id === id)
     if (added.at(-1).message.subtype === 'closed') {
       if (own !== -1) next.splice(own, 1)
@@ -37,6 +43,11 @@ export function addToChats(chats, messages) {
     const at = own === -1 ? next.findIndex((chat) => chat.id === replaces) : own
     const transcript = addMessages(next[own]?.transcript ?? EMPTY_TRANSCRIPT, added)
     next.splice(at === -1 ? next.length : at, 1, { id, replaces, transcript })
+  }
+  if (order) {
+    const place = new Map(order.map((id, at) => [id, at]))
+    // One that isn't in the order is newer
+    next.sort((a, b) => (place.get(a.id) ?? order.length) - (place.get(b.id) ?? order.length))
   }
   return next
 }
@@ -83,6 +94,10 @@ function add(next, time, message) {
     case 'user':
       addUser(next, time, message, parent)
       break
+    case 'prompt_suggestion':
+      // It can come after the next prompt
+      if (!next.working) next.suggestion = message.suggestion
+      break
     case 'result':
       addResult(next, time, message)
       break
@@ -90,15 +105,21 @@ function add(next, time, message) {
 }
 
 function addWeb(next, time, message) {
-  const { subtype, uuid, text, error } = message
+  const { subtype, uuid, text, files, error } = message
   if (subtype === 'started' || subtype === 'session') next.session = { ...next.session, ...message.session }
   if (subtype === 'error') push(next, { time, kind: 'error', text: error })
   if (subtype === 'prompt') {
-    if (next.working) next.queued = [...next.queued, { uuid, text }]
-    else addPrompt(next, time, text)
+    if (next.working) next.queued = [...next.queued, { uuid, text, files }]
+    else addPrompt(next, time, { uuid, text, files })
+  }
+  if (subtype === 'subagent_closed' || subtype === 'subagent_opened') {
+    const closed = subtype === 'subagent_closed'
+    // All of them, if none is named
+    next.agents = next.agents.map((agent) => (
+      !message.task || agent.task === message.task ? { ...agent, closed } : agent))
   }
   if (subtype === 'exited') {
-    for (const { text } of next.queued) push(next, { time, kind: 'prompt', text })
+    for (const { text, files } of next.queued) push(next, { time, kind: 'prompt', text, files })
     next.queued = []
     endTurn(next, time)
     for (const { id } of next.agents) stopTools(next, id)
@@ -112,21 +133,28 @@ function takeQueued(next, time, { command_uuid: id, state }) {
   const prompt = next.queued.find(({ uuid }) => uuid === id)
   if (!prompt || state === 'queued') return
   next.queued = next.queued.filter((other) => other !== prompt)
-  if (state === 'started') addPrompt(next, time, prompt.text)
+  if (state === 'started') addPrompt(next, time, prompt)
 }
 
-function addPrompt(next, time, text) {
+function addPrompt(next, time, { uuid, text, files }) {
   startTurn(next, time)
-  push(next, { time, kind: 'prompt', text })
+  push(next, { time, kind: 'prompt', uuid, text, files })
 }
 
 function startTurn(next, time) {
-  if (!next.working) Object.assign(next, { working: true, startedAt: time, tokens: 0 })
+  if (!next.working) Object.assign(next, { working: true, startedAt: time, tokens: 0, suggestion: undefined })
 }
 
 function addAgent(next, time, { subtype, tool_use_id: id, task_id: task, description, subagent_type: type, status, prompt }) {
+  const known = next.agents.find((agent) => agent.task === task)
+  if (subtype === 'task_started' && known) {
+    // Claude continues it. Its messages still name the call that started it first
+    next.agents = next.agents.map((agent) => (agent === known ? { ...agent, time, closed: false, status: 'running' } : agent))
+    push(next, { time, kind: 'prompt', text: prompt }, known.id)
+    return
+  }
   if (subtype === 'task_started' && type) {
-    next.agents = [...next.agents, { id, task, type, description, status: 'running', prompt }]
+    next.agents = [...next.agents, { id, task, time, type, description, status: 'running', prompt }]
     push(next, { time, kind: 'prompt', text: prompt }, id)
     return
   }
@@ -134,16 +162,16 @@ function addAgent(next, time, { subtype, tool_use_id: id, task_id: task, descrip
     task_progress: { activity: description },
     task_notification: { status },
   }[subtype]
-  if (!change) return
-  next.agents = next.agents.map((agent) => (agent.id === id ? { ...agent, ...change } : agent))
-  if (status) stopTools(next, id)
+  if (!change || !known) return
+  next.agents = next.agents.map((agent) => (agent === known ? { ...agent, ...change } : agent))
+  if (status) stopTools(next, known.id)
 }
 
 /** A call of `pi --mode mcp`, which starts a session or continues one. */
 function startPi(next, time, { id, input: { prompt = '', session_id: session } }, parent) {
   const known = session && next.agents.find((agent) => agent.session === session)
-  const agent = known || { id, task: id, type: 'pi', description: prompt.split('\n', 1)[0], session, calls: [] }
-  const started = { ...agent, parent, status: 'running', activity: 'working', calls: [...agent.calls, { id, time, prompt }] }
+  const agent = known || { id, task: id, time, type: 'pi', description: prompt.split('\n', 1)[0], session, calls: [] }
+  const started = { ...agent, parent, closed: false, status: 'running', activity: 'working', calls: [...agent.calls, { id, time, prompt }] }
   next.agents = known ? next.agents.map((other) => (other === known ? started : other)) : [...next.agents, started]
 }
 
