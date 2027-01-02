@@ -166,12 +166,8 @@ function Chat({ id, transcript, active, subagent, open, onNew }) {
       <${Prompt} prompts=${prompts} commands=${session.commands} working=${working} active=${active}
         onSend=${send} onInterrupt=${interrupt} />
       <footer>
-        <span>
-          <b>▶\uFE0E▶\uFE0E yolo</b>${' '}
-          <label><input type="checkbox" checked=${expand} onChange=${(event) => setExpand(event.target.checked)} /> expand</label>
-        </span>
+        <label><input type="checkbox" checked=${expand} onChange=${(event) => setExpand(event.target.checked)} /> expand</label>
         <span class="folder" title=${session.cwd}>${session.cwd} <b>${session.branch}</b></span>
-        <b>MOCK</b>
         <a href=${models} title="Change the model">${session.model}</a>
         <span>${!working && seconds !== undefined && duration(seconds)} ${context && thousands(context)}${percent}</span>
       </footer>

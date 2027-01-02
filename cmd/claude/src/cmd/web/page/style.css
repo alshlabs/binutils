@@ -68,8 +68,8 @@ details[open] .preview { display: none; }
 .menu .selected, .menu button:focus { background: Highlight; color: HighlightText; }
 .box { flex: none; display: flex; gap: 1ch; padding: 4px 8px; }
 .box textarea { flex: 1; min-width: 0; resize: none; outline: 0; max-height: 50vh; }
-footer { flex: none; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 2ch; padding: 3px 8px; background: light-dark(#fe9, #540); }
-.folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+footer { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 1ch; padding: 3px 8px; background: light-dark(#fe9, #540); }
+.folder { min-width: 0; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 footer a { color: inherit; }
 footer input { margin: 0; vertical-align: middle; }
 
