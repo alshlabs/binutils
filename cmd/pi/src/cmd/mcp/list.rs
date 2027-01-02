@@ -2,6 +2,7 @@ use std::fs;
 use std::io;
 use std::io::Write;
 use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -16,6 +17,13 @@ use super::tail::printable;
 
 const TASK_CHARS: usize = 60;
 
+pub struct Session {
+  pub id: String,
+  pub dir: PathBuf,
+  pub meta: SessionMeta,
+  pub active: SystemTime,
+}
+
 struct Row {
   id: String,
   running: bool,
@@ -24,20 +32,17 @@ struct Row {
   task: String,
 }
 
-/// Prints the sessions, running ones first, each part by ID.
-pub fn list(
-  sessions_dir: &Path,
-  out: &mut impl Write,
-) -> anyhow::Result<()> {
-  let mut rows = Vec::new();
+/// The sessions in no particular order, without those that can't be read.
+pub fn sessions(sessions_dir: &Path) -> anyhow::Result<Vec<Session>> {
+  let mut sessions = Vec::new();
   match fs::read_dir(sessions_dir) {
     Ok(entries) => {
       for entry in entries {
         match entry
           .map_err(anyhow::Error::from)
-          .and_then(|entry| row(&entry))
+          .and_then(|entry| session(&entry))
         {
-          Ok(row) => rows.push(row),
+          Ok(session) => sessions.extend(session),
           Err(error) => eprintln!("pi mcp: skip a session: {error:#}"),
         }
       }
@@ -45,6 +50,21 @@ pub fn list(
     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
     Err(error) => {
       return Err(error).with_context(|| format!("read {}", sessions_dir.display()));
+    }
+  }
+  Ok(sessions)
+}
+
+/// Prints the sessions, running ones first, each part by ID.
+pub fn list(
+  sessions_dir: &Path,
+  out: &mut impl Write,
+) -> anyhow::Result<()> {
+  let mut rows = Vec::new();
+  for session in sessions(sessions_dir)? {
+    match row(session) {
+      Ok(row) => rows.push(row),
+      Err(error) => eprintln!("pi mcp: skip a session: {error:#}"),
     }
   }
   if rows.is_empty() {
@@ -75,27 +95,42 @@ pub fn list(
   Ok(())
 }
 
-fn row(entry: &fs::DirEntry) -> anyhow::Result<Row> {
+/// `None` while the session is created or deleted.
+fn session(entry: &fs::DirEntry) -> anyhow::Result<Option<Session>> {
   let dir = entry.path();
+  let meta_path = dir.join("meta.json");
+  if !meta_path.is_file() {
+    return Ok(None);
+  }
   let id = entry.file_name().to_string_lossy().into_owned();
-  let meta: SessionMeta = read_session_meta(&dir)?;
-  let mut active = entry.path().join("meta.json").metadata()?.modified()?;
+  let meta = read_session_meta(&dir)?;
+  let mut active = meta_path.metadata()?.modified()?;
   for file in [Some(log_path(&dir)), find_session_file(&dir, &id)?] {
     // Either can be missing: logs are cleaned up, and a new session has no conversation
     if let Some(Ok(file)) = file.map(fs::metadata) {
       active = active.max(file.modified()?);
     }
   }
-  let mut task: String = printable(&meta.label).chars().take(TASK_CHARS).collect();
-  if meta.label.chars().count() > TASK_CHARS {
+  Ok(Some(Session {
+    id,
+    dir,
+    meta,
+    active,
+  }))
+}
+
+fn row(session: Session) -> anyhow::Result<Row> {
+  let label = &session.meta.label;
+  let mut task: String = printable(label).chars().take(TASK_CHARS).collect();
+  if label.chars().count() > TASK_CHARS {
     task.push_str("...");
   }
   Ok(Row {
-    running: session_running(&dir)?,
-    active,
-    cwd: printable(&meta.cwd),
+    running: session_running(&session.dir)?,
+    active: session.active,
+    cwd: printable(&session.meta.cwd),
     task,
-    id,
+    id: session.id,
   })
 }
 

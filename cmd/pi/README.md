@@ -81,6 +81,7 @@ Some agents don't show the progress of a task. These commands do, for the sessio
 pi --mode mcp --list                          # the sessions, running ones first
 pi --mode mcp --tail 1049_cUPfldVc4WHO        # follow one, in local time and with colors
 pi --mode mcp --tail-raw 1049_cUPfldVc4WHO    # the same, as the log is stored
+pi --mode mcp --watch                         # show them all on a web page
 pi --mode mcp --tidy                          # delete the sessions that aren't running
 ```
 
@@ -116,6 +117,16 @@ Running sessions come first, and both parts are sorted by ID. An ID starts with 
 After a response, and at most every 10 seconds, `tokens` shows what the run used so far: output tokens with thinking, the time from each request to the end of its response, and the speed from both. `context` is the current size of the context and the model's limit. Every run that got a response ends with a summary; its `overall` speed includes the time of tools.
 
 A successful tool call isn't logged when it ends. Every session has one log, which its later runs append to. When a server starts, it deletes logs that weren't written to for 7 days; the sessions can still be continued.
+
+`--watch` serves a page on `http://localhost:4774`, or another port with `--watch 8080`, until you stop it. It lists the sessions of every server with their status, and follows the log of the one you select. It reads the same files as `--list` and `--tail`, so it can be started and stopped at any time, and shows sessions that were started before it. The status is `running`, or how the last run ended: `done`, `failed`, `aborted`, or `interrupted` if its server was killed. It is `idle` if the log was deleted.
+
+The page can't be opened from other machines. Forward the port to see it from one:
+
+```bash
+ssh server -L 4774:localhost:4774
+```
+
+Logs can hold code and secrets, and every user of the machine can open the page while it is served.
 
 `--tidy` deletes every session that isn't running, of all servers, with its conversation and log. It doesn't ask first, and agents can't continue those sessions afterwards.
 
@@ -169,4 +180,4 @@ There is no `self-update`. Delete the folder and extract the [latest release](ht
 
 ## License
 
-The wrapper and [Pi](https://github.com/earendil-works/pi/blob/main/LICENSE) are both MIT.
+The wrapper and [Pi](https://github.com/earendil-works/pi/blob/main/LICENSE) are both MIT. The page of `--watch` includes [htm](https://github.com/developit/htm) (Apache-2.0) and [Preact](https://github.com/preactjs/preact) (MIT), with their licenses in `src/cmd/mcp/watch/vendor`.
