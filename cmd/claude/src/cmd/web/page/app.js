@@ -169,7 +169,7 @@ function Chat({ id, transcript, active, subagent, open, onNew }) {
         <label><input type="checkbox" checked=${expand} onChange=${(event) => setExpand(event.target.checked)} /> expand</label>
         <span class="folder" title=${session.cwd}>${session.cwd} <b>${session.branch}</b></span>
         <a href=${models} title="Change the model">${session.model}</a>
-        <span>${!working && seconds !== undefined && duration(seconds)} ${context && thousands(context)}${percent}</span>
+        <span>${!working && seconds !== undefined && html`<span class="note">${duration(seconds)}</span>`} ${context && thousands(context)}${percent}</span>
       </footer>
     </section>
   `
